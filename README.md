@@ -37,8 +37,8 @@ To check the detection, `inframe --probe` saves every relic reward name in memor
 
 Prices come from warframe.market, through two sources:
 
-- **Table prices** come from [relics.run](https://relics.run), which publishes warframe.market's statistics for every item once a day as one file. The price of an item is the median of yesterday's completed sales. When nothing sold, it is the cheapest listing of the day. The listing median is not used: it is weighted by quantity, so one seller with thousands of copies skews it. Mod and arcane prices use the rank you own: unranked, or maxed. Partly ranked copies are priced as unranked. The file is cached in `~/.cache/inframe/market/` and replaced once a day.
-- **Live orders** come from the warframe.market API, for the selected item only: the online sellers in the Inventory detail panel, and the sell and buy orders for the selected prime set. The request goes out after the selection stays on one item for 350 ms, to stay under the API's rate limit.
+- **Table prices** come from [relics.run](https://relics.run), which publishes warframe.market's statistics for every item once a day as one file. The price of an item is the median of yesterday's completed sales. When nothing sold, it is the cheapest listing of the day. The listing median is not used: it is weighted by quantity, so one seller with thousands of copies skews it. Mod and arcane prices use the rank you own: unranked, or maxed. Partly ranked copies are priced as unranked. The file is cached in `~/.cache/inframe/market/` and replaced once a day. "Refresh from game" checks for a newer file.
+- **Live orders** come from the warframe.market API, for the selected item only: the online sellers in the Inventory detail panel, and the sell and buy orders for the selected prime set. The request goes out after the selection stays on one item for 350 ms, to stay under the API's rate limit. "Refresh from game" drops the orders already fetched, so the selected item's orders load again.
 
 ## Relic drop chances
 
@@ -76,7 +76,7 @@ sudo setcap cap_sys_ptrace=eip target/release/inframe
 cargo run --release
 ```
 
-Log in to Warframe fully, then press "Refresh from game".
+Log in to Warframe fully, then press "Refresh from game". It downloads your inventory and reloads prices.
 
 | Key            | Action                          |
 |----------------|---------------------------------|

@@ -1,5 +1,3 @@
-use std::time::SystemTime;
-
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 
 use super::{Live, Shared};
@@ -185,16 +183,6 @@ pub fn fmt_plat(p: f64) -> String {
         format!("{}p", fmt_num(p.round() as u64))
     } else {
         format!("{p:.1}p")
-    }
-}
-
-pub fn ago(t: SystemTime) -> String {
-    let secs = t.elapsed().map(|d| d.as_secs()).unwrap_or(0);
-    match secs {
-        0..60 => "just now".into(),
-        60..3600 => format!("{} min ago", secs / 60),
-        3600..86400 => format!("{} h ago", secs / 3600),
-        _ => format!("{} days ago", secs / 86400),
     }
 }
 

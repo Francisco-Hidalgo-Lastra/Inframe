@@ -124,7 +124,6 @@ impl Price {
 pub struct PriceBook {
     by_path: HashMap<String, MarketItem>,
     stats: HashMap<(String, Option<u64>, Option<String>), Price>,
-    pub date: String,
 }
 
 impl PriceBook {
@@ -210,7 +209,6 @@ impl PriceBook {
         Ok(Self {
             by_path,
             stats,
-            date,
         })
     }
 

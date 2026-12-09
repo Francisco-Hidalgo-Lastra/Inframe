@@ -9,7 +9,7 @@ mod widgets;
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText};
 use serde_json::Value;
@@ -54,7 +54,6 @@ pub enum Live {
 /// State the tabs share: data, live order lookups, and pending actions.
 pub struct Shared {
     pub model: Option<Model>,
-    pub prices_date: Option<String>,
     pub prices_loading: bool,
     live: HashMap<MarketKey, Live>,
     /// The item whose live orders the detail panel wants, and since when.
@@ -95,7 +94,6 @@ pub struct App {
     shared: Shared,
     busy: Option<&'static str>,
     error: Option<String>,
-    updated: Option<(SystemTime, Source)>,
     fetcher: Arc<Mutex<Fetcher>>,
     tab: Tab,
     inventory_tab: inventory_tab::State,
@@ -120,14 +118,12 @@ impl App {
             inv: None,
             shared: Shared {
                 model: None,
-                prices_date: None,
                 prices_loading: false,
                 live: HashMap::new(),
                 wanted: None,
             },
             busy: None,
             error: None,
-            updated: None,
             fetcher: Arc::default(),
             tab: Tab::Inventory,
             inventory_tab: Default::default(),
@@ -169,6 +165,16 @@ impl App {
         });
     }
 
+    /// Reads the inventory from the game and reloads prices, both the daily
+    /// price file and the live orders shown in detail panels.
+    fn refresh(&mut self, ctx: &egui::Context) {
+        self.fetch(ctx);
+        self.shared.live.clear();
+        if !self.shared.prices_loading {
+            self.load_prices(false, ctx);
+        }
+    }
+
     fn fetch(&mut self, ctx: &egui::Context) {
         self.busy = Some("Reading your session from the game");
         self.error = None;
@@ -206,24 +212,15 @@ impl App {
                     self.shared.prices_loading = false;
                     match res {
                         Ok(p) => {
-                            self.shared.prices_date = Some(p.date.clone());
                             self.prices = Some(p);
                             self.rebuild_model();
                         }
                         Err(e) => self.error = Some(format!("Prices: {e}")),
                     }
                 }
-                Job::Inventory(Ok(v), source) => {
+                Job::Inventory(Ok(v), _) => {
                     self.busy = None;
                     self.raw = Some(v);
-                    let mut when = SystemTime::now();
-                    if source == Source::Disk
-                        && let Ok(t) = std::fs::metadata(api::saved_inventory_path())
-                            .and_then(|m| m.modified())
-                    {
-                        when = t;
-                    }
-                    self.updated = Some((when, source));
                     self.reparse();
                 }
                 // No saved copy on first start is normal.
@@ -325,9 +322,9 @@ impl App {
                 let can = self.busy.is_none() && self.catalog.is_some();
                 let refresh = ui
                     .add_enabled(can, widgets::primary_button("Refresh from game"))
-                    .on_hover_text("Reads your session from the running game and downloads your inventory. Shortcut: F5");
+                    .on_hover_text("Reads your session from the running game, downloads your inventory and reloads prices. Shortcut: F5");
                 if refresh.clicked() {
-                    self.fetch(&ctx);
+                    self.refresh(&ctx);
                 }
                 ui.menu_button("⋯", |ui| {
                     if ui.button("Update item names").clicked() {
@@ -365,29 +362,11 @@ impl App {
     }
 
     fn status(&self, ui: &mut egui::Ui) {
-        if let Some(msg) = self.busy {
+        let msg = self.busy.or(self.shared.prices_loading.then_some("Loading prices"));
+        if let Some(msg) = msg {
             ui.label(RichText::new(msg).color(MUTED));
             ui.spinner();
-            return;
         }
-        let mut parts = Vec::new();
-        if let Some((t, src)) = self.updated {
-            parts.push(match src {
-                Source::Game => format!("Inventory updated {}", widgets::ago(t)),
-                Source::Disk => format!("Saved inventory from {}", widgets::ago(t)),
-            });
-        }
-        if self.shared.prices_loading {
-            parts.push("Loading prices".into());
-        } else if let Some(d) = &self.shared.prices_date {
-            parts.push(format!("Prices from {d}"));
-        }
-        // Newest first reads better right-aligned, so lay the lines out top-down.
-        ui.vertical(|ui| {
-            for p in parts {
-                ui.label(RichText::new(p).size(12.5).color(MUTED));
-            }
-        });
     }
 
     fn empty_state(&self, ui: &mut egui::Ui) {
@@ -414,7 +393,7 @@ impl eframe::App for App {
 
         let refresh = ctx.input(|i| i.key_pressed(egui::Key::F5));
         if refresh && self.busy.is_none() && self.catalog.is_some() {
-            self.fetch(&ctx);
+            self.refresh(&ctx);
         }
 
         egui::Panel::top("header")
