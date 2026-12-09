@@ -1,10 +1,11 @@
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
 
-use super::Shared;
+use super::{Live, Shared};
 use super::widgets::{self, ACCENT, BAD, GOOD, MUTED, ROW_H, fmt_num, fmt_plat};
 use crate::market;
-use crate::model::{Model, PrimeSet};
+use crate::market::Order;
+use crate::model::{MarketKey, Model, PrimeSet};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Sort {
@@ -117,6 +118,16 @@ impl State {
         if self.dirty {
             self.rebuild(model);
         }
+        let key = self
+            .selected
+            .and_then(|i| model.sets.get(i))
+            .and_then(|s| s.slug.clone())
+            .map(|slug| MarketKey { slug, rank: None, subtype: None });
+        if let Some(k) = &key {
+            shared.request_orders(k);
+        }
+        let Some(model) = shared.model.as_ref() else { return };
+        let live = key.as_ref().and_then(|k| shared.orders(k));
 
         egui::Panel::left("set-list")
             .resizable(true)
@@ -130,7 +141,7 @@ impl State {
             .show(ui, |ui| match self.selected.and_then(|i| model.sets.get(i)) {
                 Some(s) => {
                     egui::ScrollArea::vertical()
-                        .show(ui, |ui| details(ui, s, model));
+                        .show(ui, |ui| details(ui, s, model, live));
                 }
                 None => {
                     ui.add_space(60.0);
@@ -238,7 +249,7 @@ impl State {
     }
 }
 
-fn details(ui: &mut egui::Ui, s: &PrimeSet, model: &Model) {
+fn details(ui: &mut egui::Ui, s: &PrimeSet, model: &Model, live: Option<&Live>) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(format!("{} Set", s.name)).size(22.0).strong());
         if s.complete > 0 {
@@ -329,4 +340,52 @@ fn details(ui: &mut egui::Ui, s: &PrimeSet, model: &Model) {
                 });
             }
         });
+
+    if s.slug.is_none() {
+        return;
+    }
+    ui.add_space(16.0);
+    ui.label(RichText::new("Set orders from players online now").color(MUTED).strong());
+    ui.add_space(4.0);
+    match live {
+        None | Some(Live::Loading) => {
+            ui.spinner();
+        }
+        Some(Live::Failed(e)) => {
+            ui.label(RichText::new(e).color(BAD));
+        }
+        Some(Live::Done(orders)) => {
+            ui.horizontal_top(|ui| {
+                order_list(ui, "set-sell", "Sell", &orders.sell, "Nobody online is selling this set.");
+                ui.add_space(32.0);
+                order_list(ui, "set-buy", "Buy", &orders.buy, "Nobody online is buying this set.");
+            });
+        }
+    }
+}
+
+/// Up to five orders as price, quantity and player name.
+fn order_list(ui: &mut egui::Ui, id: &str, title: &str, orders: &[Order], empty: &str) {
+    ui.vertical(|ui| {
+        ui.label(RichText::new(title).strong());
+        if orders.is_empty() {
+            ui.label(RichText::new(empty).color(MUTED));
+            return;
+        }
+        egui::Grid::new(id)
+            .num_columns(3)
+            .spacing([12.0, 4.0])
+            .striped(true)
+            .show(ui, |ui| {
+                for o in orders.iter().take(5) {
+                    ui.label(RichText::new(fmt_plat(o.platinum as f64)).monospace().strong().color(ACCENT));
+                    ui.label(RichText::new(format!("×{}", o.quantity)).monospace().color(MUTED))
+                        .on_hover_text("Quantity");
+                    let who = RichText::new(&o.user);
+                    let who = if o.status == "ingame" { who } else { who.color(MUTED) };
+                    ui.label(who).on_hover_text(&o.status);
+                    ui.end_row();
+                }
+            });
+    });
 }

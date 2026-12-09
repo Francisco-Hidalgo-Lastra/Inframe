@@ -16,7 +16,7 @@ use serde_json::Value;
 use crate::api::{self, Fetcher};
 use crate::catalog::Catalog;
 use crate::inventory::{self, Inventory};
-use crate::market::{self, Order, PriceBook};
+use crate::market::{self, LiveOrders, PriceBook};
 use crate::model::{MarketKey, Model};
 use widgets::{ACCENT, BAD, MUTED};
 
@@ -24,7 +24,7 @@ enum Job {
     Catalog(Result<Catalog, String>),
     Prices(Result<PriceBook, String>),
     Inventory(Result<Value, String>, Source),
-    Orders(MarketKey, Result<Vec<Order>, String>),
+    Orders(MarketKey, Result<LiveOrders, String>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -44,7 +44,7 @@ enum Tab {
 
 pub enum Live {
     Loading,
-    Done(Vec<Order>),
+    Done(LiveOrders),
     Failed(String),
 }
 
@@ -63,11 +63,21 @@ impl Shared {
     /// selection has stayed put briefly, so arrow-key browsing stays under
     /// warframe.market's rate limit.
     pub fn want_orders(&mut self, key: &MarketKey) -> Option<&Live> {
+        self.request_orders(key);
+        self.live.get(key)
+    }
+
+    /// Like `want_orders`, without borrowing the result, for callers that
+    /// read the model at the same time. Read the answer with `orders`.
+    pub fn request_orders(&mut self, key: &MarketKey) {
         if !self.live.contains_key(key)
             && self.wanted.as_ref().is_none_or(|(k, _)| k != key)
         {
             self.wanted = Some((key.clone(), Instant::now()));
         }
+    }
+
+    pub fn orders(&self, key: &MarketKey) -> Option<&Live> {
         self.live.get(key)
     }
 }

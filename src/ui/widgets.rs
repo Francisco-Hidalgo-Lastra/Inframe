@@ -228,7 +228,7 @@ pub fn item_details(ui: &mut egui::Ui, item: &Item, shared: &mut Shared) {
         Some(Live::Failed(e)) => {
             ui.label(RichText::new(e).color(BAD));
         }
-        Some(Live::Done(orders)) if orders.is_empty() => {
+        Some(Live::Done(orders)) if orders.sell.is_empty() => {
             ui.label(RichText::new("Nobody online is selling this.").color(MUTED));
         }
         Some(Live::Done(orders)) => {
@@ -236,9 +236,9 @@ pub fn item_details(ui: &mut egui::Ui, item: &Item, shared: &mut Shared) {
                 .num_columns(2)
                 .spacing([12.0, 4.0])
                 .show(ui, |ui| {
-                    for o in orders.iter().take(3) {
+                    for o in orders.sell.iter().take(3) {
                         ui.label(RichText::new(fmt_plat(o.platinum as f64)).strong().color(ACCENT));
-                        let who = RichText::new(&o.seller);
+                        let who = RichText::new(&o.user);
                         let who = if o.status == "ingame" { who } else { who.color(MUTED) };
                         ui.label(who).on_hover_text(&o.status);
                         ui.end_row();

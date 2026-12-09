@@ -6,7 +6,7 @@ It has five tabs:
 
 - **Inventory** lists every item with its quantity, price and stack value, and a category sidebar. "Only tradable items" hides the rest. The detail panel shows the price, the three cheapest sellers online now, a link to warframe.market and a button that copies a WTS message.
 - **Relics** lists your relics grouped across refinements. For the selected relic it shows the run value of each refinement, then each drop with its rarity, its chance from the best refinement you own, its price and how many you own.
-- **Prime sets** lists every prime set you hold at least one part of, complete or not. For the selected set it shows the set price, what the missing parts cost, and each part with how many you own out of how many the set needs, its price and the relics that drop it.
+- **Prime sets** lists every prime set you hold at least one part of, complete or not. For the selected set it shows the set price, what the missing parts cost, and each part with how many you own out of how many the set needs, its price and the relics that drop it. Below the parts it shows the 5 best sell orders and the 5 best buy orders for the set from players online on warframe.market.
 - **Planner** ranks the relics you own, one row per refinement, by how much they help finish your prime sets. "Incomplete" is the expected platinum per run from parts your incomplete sets are missing: the sum of drop chance times part price. "Complete" is the same for the parts of one more copy of a set you have completed. The list sorts by the sum of both. The detail panel shows each drop with its chance, its price and the set that needs it.
 - **Stats** shows your platinum, credits, endo, aya, mastery rank and trades left today, plus totals for tradable items, relics and prime sets.
 
@@ -28,7 +28,7 @@ Item names come from [warframe-public-export-plus](https://github.com/calamity-i
 Prices come from warframe.market, through two sources:
 
 - **Table prices** come from [relics.run](https://relics.run), which publishes warframe.market's statistics for every item once a day as one file. The price of an item is the median of yesterday's completed sales. When nothing sold, it is the cheapest listing of the day. The listing median is not used: it is weighted by quantity, so one seller with thousands of copies skews it. Mod and arcane prices use the rank you own: unranked, or maxed. Partly ranked copies are priced as unranked. The file is cached in `~/.cache/inframe/market/` and replaced once a day.
-- **Online sellers** in the detail panel come from the warframe.market API, for the selected item only. The request goes out after the selection stays on one item for 350 ms, to stay under the API's rate limit.
+- **Live orders** come from the warframe.market API, for the selected item only: the online sellers in the Inventory detail panel, and the sell and buy orders for the selected prime set. The request goes out after the selection stays on one item for 350 ms, to stay under the API's rate limit.
 
 ## Relic drop chances
 

@@ -247,13 +247,37 @@ fn clean_old_dumps(keep: &str) {
 
 #[derive(Clone, Debug)]
 pub struct Order {
-    pub seller: String,
+    pub user: String,
     pub platinum: u64,
+    pub quantity: u64,
     pub status: String,
 }
 
-/// The cheapest sell orders from players who are online right now.
-pub fn live_orders(slug: &str, rank: Option<u64>, subtype: Option<&str>) -> Result<Vec<Order>> {
+/// The best orders of one item from players who are online right now.
+#[derive(Clone, Debug, Default)]
+pub struct LiveOrders {
+    /// Cheapest first.
+    pub sell: Vec<Order>,
+    /// Highest bid first.
+    pub buy: Vec<Order>,
+}
+
+fn parse_orders(v: &Value) -> Vec<Order> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .map(|o| Order {
+            user: o["user"]["ingameName"].as_str().unwrap_or("?").to_owned(),
+            platinum: o["platinum"].as_u64().unwrap_or(0),
+            quantity: o["quantity"].as_u64().unwrap_or(1),
+            status: o["user"]["status"].as_str().unwrap_or("").to_owned(),
+        })
+        .collect()
+}
+
+/// The best sell and buy orders from players who are online right now. The
+/// API returns up to 5 of each.
+pub fn live_orders(slug: &str, rank: Option<u64>, subtype: Option<&str>) -> Result<LiveOrders> {
     let mut url = format!("https://api.warframe.market/v2/orders/item/{slug}/top");
     let mut sep = '?';
     if let Some(r) = rank {
@@ -265,20 +289,12 @@ pub fn live_orders(slug: &str, rank: Option<u64>, subtype: Option<&str>) -> Resu
     }
     let body = get(&agent(), &url)?.context("item not found on warframe.market")?;
     let v: Value = serde_json::from_slice(&body)?;
-    let orders = v["data"]["sell"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|o| Order {
-            seller: o["user"]["ingameName"].as_str().unwrap_or("?").to_owned(),
-            platinum: o["platinum"].as_u64().unwrap_or(0),
-            status: o["user"]["status"].as_str().unwrap_or("").to_owned(),
-        })
-        .collect::<Vec<_>>();
-    // The API does not sort them; players in game first, then cheapest.
-    let mut orders = orders;
-    orders.sort_by_key(|o| (o.status != "ingame", o.platinum));
-    Ok(orders)
+    let mut sell = parse_orders(&v["data"]["sell"]);
+    let mut buy = parse_orders(&v["data"]["buy"]);
+    // Players in game first, then the best price.
+    sell.sort_by_key(|o| (o.status != "ingame", o.platinum));
+    buy.sort_by_key(|o| (o.status != "ingame", std::cmp::Reverse(o.platinum)));
+    Ok(LiveOrders { sell, buy })
 }
 
 pub fn item_url(slug: &str) -> String {
