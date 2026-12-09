@@ -247,15 +247,7 @@ pub fn item_details(ui: &mut egui::Ui, item: &Item, shared: &mut Shared) {
         }
     }
     ui.add_space(8.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.hyperlink_to("warframe.market", market::item_url(&key.slug));
-        let price = item.unit_value().map(|v| format!(" {}", fmt_plat(v.round()))).unwrap_or_default();
-        let rank = row.rank.filter(|&r| r > 0).map(|r| format!(" rank {r}")).unwrap_or_default();
-        let msg = format!("WTS [{}]{rank}{price}", row.name);
-        if ui.button("Copy WTS message").on_hover_text(&msg).clicked() {
-            ui.ctx().copy_text(msg);
-        }
-    });
+    ui.hyperlink_to("warframe.market", market::item_url(&key.slug));
 }
 
 pub fn rarity_color(r: crate::catalog::Rarity) -> Color32 {
