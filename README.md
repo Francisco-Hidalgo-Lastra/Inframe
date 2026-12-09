@@ -10,6 +10,8 @@ It has five tabs:
 - **Planner** ranks the relics you own, one row per refinement, by how much they help finish your prime sets. "Incomplete" is the expected platinum per run from parts your incomplete sets are missing: the sum of drop chance times part price. "Complete" is the same for the parts of one more copy of a set you have completed. The list sorts by the sum of both. The detail panel shows each drop with its chance, its price and the set that needs it.
 - **Stats** shows your platinum, credits, endo, aya, mastery rank and trades left today, plus totals for tradable items, relics and prime sets.
 
+When you crack a relic in a mission, a banner opens at the top of the Inframe window, over any tab. It shows each choice on the reward screen with its price, its ducat value, how many you own and which of your incomplete sets miss it, and marks the most valuable one. It closes with the reward screen, or with "Dismiss".
+
 ## How it reads the inventory
 
 Warframe has no public inventory API. The game client itself fetches `GET https://api.warframe.com/api/inventory.php?accountId=<id>&nonce=<nonce>`, which returns the full inventory as JSON (about 1.3 MB). Inframe reuses that request:
@@ -22,6 +24,14 @@ Warframe has no public inventory API. The game client itself fetches `GET https:
 Nothing is written to the game's memory and nothing is injected. The scan takes about 3 seconds.
 
 Item names come from [warframe-public-export-plus](https://github.com/calamity-inc/warframe-public-export-plus), cached in `~/.cache/inframe/export/`. After a game update, use "⋯" then "Update item names".
+
+## How it reads the relic reward screen
+
+Inframe follows `EE.log`, which the game writes to its Proton prefix. The log says when the reward screen opens (`Relic rewards initialized`), when the choices arrive (`Got rewards`) and when it closes, but it never names the choices.
+
+The game writes each choice's English name into a reused text buffer of the reward card, which still holds the rest of the card's HTML template: `Braton Prime Barrel\0ont face="Roboto Condensed" ...>NAME</font></p>`. Inframe reads the game memory, again read-only, 2.5, 5 and 8 seconds after `Got rewards`. It finds every relic reward name followed by that template. Cards left over from earlier screens can still be in memory, so it drops the ones that were already there when the screen opened. One scan takes about 3 seconds.
+
+To check the detection, `inframe --probe` saves every relic reward name in memory around each reward screen to `~/.local/share/inframe/probe/`.
 
 ## Prices
 

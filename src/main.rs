@@ -4,6 +4,8 @@ mod inventory;
 mod market;
 mod memory;
 mod model;
+mod probe;
+mod rewards;
 mod ui;
 
 fn main() -> eframe::Result {
@@ -22,6 +24,15 @@ fn main() -> eframe::Result {
                 std::process::exit(1);
             }
         }
+    }
+
+    // `inframe --probe` records where relic rewards sit in game memory.
+    if args.get(1).map(String::as_str) == Some("--probe") {
+        if let Err(e) = probe::run() {
+            eprintln!("error: {e:#}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
     }
 
     let options = eframe::NativeOptions {

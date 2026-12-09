@@ -118,31 +118,38 @@ fn scan_query_strings(buf: &[u8], out: &mut Vec<Credentials>) {
     }
 }
 
-/// Returns candidate credentials, the most frequently seen first.
-pub fn scan(pid: u32) -> Result<Vec<Credentials>> {
+/// Chunks overlap by this many bytes so a match on a boundary is not lost.
+/// A match that starts inside the overlap is seen twice.
+pub const OVERLAP: u64 = 32 * 1024;
+
+/// Calls `f(address, bytes)` for the anonymous memory of the process, in
+/// fixed chunks so a 6 GB address space never sits in RAM at once.
+pub fn for_each_chunk(pid: u32, mut f: impl FnMut(u64, &[u8])) -> Result<()> {
     let mem = File::open(format!("/proc/{pid}/mem")).with_context(|| {
         format!("cannot open /proc/{pid}/mem (see README: ptrace permissions)")
     })?;
-
-    // Read in fixed chunks so a 6 GB address space never sits in RAM at once.
-    // Chunks overlap so a match on a boundary is not lost.
     const CHUNK: u64 = 32 << 20;
-    const OVERLAP: u64 = 32 * 1024;
     let mut buf = vec![0u8; (CHUNK + OVERLAP) as usize];
-    let mut found = Vec::new();
-
     for region in readable_regions(pid)? {
         let mut pos = region.start;
         while pos < region.end {
             let len = (region.end - pos).min(CHUNK + OVERLAP) as usize;
             if let Ok(n) = mem.read_at(&mut buf[..len], pos) {
-                let chunk = &buf[..n];
-                scan_login_json(chunk, &mut found);
-                scan_query_strings(chunk, &mut found);
+                f(pos, &buf[..n]);
             }
             pos += CHUNK;
         }
     }
+    Ok(())
+}
+
+/// Returns candidate credentials, the most frequently seen first.
+pub fn scan(pid: u32) -> Result<Vec<Credentials>> {
+    let mut found = Vec::new();
+    for_each_chunk(pid, |_, chunk| {
+        scan_login_json(chunk, &mut found);
+        scan_query_strings(chunk, &mut found);
+    })?;
 
     if found.is_empty() {
         bail!("no session found in game memory; log in fully, then try again");

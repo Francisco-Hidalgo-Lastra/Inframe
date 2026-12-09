@@ -323,6 +323,18 @@ impl Catalog {
         self.rewards.get(manifest).map(Vec::as_slice).unwrap_or(&[])
     }
 
+    /// Every reward of every relic, with repeats.
+    pub fn all_rewards(&self) -> impl Iterator<Item = &Reward> {
+        self.rewards.values().flatten()
+    }
+
+    /// The English name of every relic reward, mapped to its path.
+    pub fn reward_paths_by_name(&self) -> HashMap<String, String> {
+        self.all_rewards()
+            .map(|r| (self.get(&r.path).name, r.path.clone()))
+            .collect()
+    }
+
     pub fn sets(&self) -> &[SetDef] {
         &self.sets
     }

@@ -1,6 +1,7 @@
 mod inventory_tab;
 mod planner_tab;
 mod relics_tab;
+mod rewards_panel;
 mod sets_tab;
 mod stats_tab;
 mod widgets;
@@ -18,6 +19,7 @@ use crate::catalog::Catalog;
 use crate::inventory::{self, Inventory};
 use crate::market::{self, LiveOrders, PriceBook};
 use crate::model::{MarketKey, Model};
+use crate::rewards;
 use widgets::{ACCENT, BAD, MUTED};
 
 enum Job {
@@ -25,6 +27,7 @@ enum Job {
     Prices(Result<PriceBook, String>),
     Inventory(Result<Value, String>, Source),
     Orders(MarketKey, Result<LiveOrders, String>),
+    Reward(rewards::Event),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -99,6 +102,9 @@ pub struct App {
     relics_tab: relics_tab::State,
     sets_tab: sets_tab::State,
     planner_tab: planner_tab::State,
+    /// Reward names mapped to their paths, set once the watcher runs.
+    reward_paths: Option<HashMap<String, String>>,
+    reward_screen: Option<rewards_panel::Screen>,
 }
 
 impl App {
@@ -128,6 +134,8 @@ impl App {
             relics_tab: Default::default(),
             sets_tab: Default::default(),
             planner_tab: Default::default(),
+            reward_paths: None,
+            reward_screen: None,
         };
         app.load_catalog(false, &cc.egui_ctx);
         app.load_prices(false, &cc.egui_ctx);
@@ -184,6 +192,7 @@ impl App {
                     self.busy = None;
                     match res {
                         Ok(c) => {
+                            self.start_reward_watcher(&c, ctx);
                             self.catalog = Some(c);
                             if self.raw.is_none() {
                                 self.load_saved(ctx);
@@ -230,6 +239,15 @@ impl App {
                     };
                     self.shared.live.insert(key, live);
                 }
+                Job::Reward(event) => {
+                    use rewards_panel::Screen;
+                    self.reward_screen = match event {
+                        rewards::Event::Opened => Some(Screen::Reading),
+                        rewards::Event::Choices(c) => Some(Screen::Choices(c)),
+                        rewards::Event::NotFound => Some(Screen::NotFound),
+                        rewards::Event::Closed => None,
+                    };
+                }
             }
         }
 
@@ -249,6 +267,23 @@ impl App {
                 ctx.request_repaint_after(wait - since.elapsed());
             }
         }
+    }
+
+    /// Starts watching for relic reward screens. Runs once; a later
+    /// "Update item names" keeps the names it started with.
+    fn start_reward_watcher(&mut self, cat: &Catalog, ctx: &egui::Context) {
+        if self.reward_paths.is_some() {
+            return;
+        }
+        let paths = cat.reward_paths_by_name();
+        let names = paths.keys().cloned().collect();
+        self.reward_paths = Some(paths);
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        rewards::watch(names, move |event| {
+            let _ = tx.send(Job::Reward(event));
+            ctx.request_repaint();
+        });
     }
 
     fn reparse(&mut self) {
@@ -385,6 +420,27 @@ impl eframe::App for App {
         egui::Panel::top("header")
             .frame(widgets::header_frame())
             .show(ui, |ui| self.header(ui));
+
+        if let (Some(screen), Some(paths), Some(cat)) =
+            (&self.reward_screen, &self.reward_paths, &self.catalog)
+        {
+            let mut dismissed = false;
+            egui::Panel::top("rewards")
+                .frame(widgets::header_frame())
+                .show(ui, |ui| {
+                    dismissed = rewards_panel::show(
+                        ui,
+                        screen,
+                        paths,
+                        cat,
+                        self.prices.as_ref(),
+                        self.shared.model.as_ref(),
+                    );
+                });
+            if dismissed {
+                self.reward_screen = None;
+            }
+        }
 
         if self.shared.model.is_none() {
             egui::CentralPanel::default().show(ui, |ui| self.empty_state(ui));
