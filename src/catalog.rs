@@ -40,9 +40,110 @@ pub struct ItemInfo {
     pub kind: Option<&'static str>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Refinement {
+    Intact,
+    Exceptional,
+    Flawless,
+    Radiant,
+}
+
+impl Refinement {
+    pub const ALL: [Refinement; 4] = [
+        Refinement::Intact,
+        Refinement::Exceptional,
+        Refinement::Flawless,
+        Refinement::Radiant,
+    ];
+
+    fn from_quality(q: &str) -> Option<Self> {
+        Some(match q {
+            "VPQ_BRONZE" => Self::Intact,
+            "VPQ_SILVER" => Self::Exceptional,
+            "VPQ_GOLD" => Self::Flawless,
+            "VPQ_PLATINUM" => Self::Radiant,
+            _ => return None,
+        })
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Intact => "Intact",
+            Self::Exceptional => "Exceptional",
+            Self::Flawless => "Flawless",
+            Self::Radiant => "Radiant",
+        }
+    }
+
+    /// warframe.market's subtype name.
+    pub fn subtype(self) -> &'static str {
+        match self {
+            Self::Intact => "intact",
+            Self::Exceptional => "exceptional",
+            Self::Flawless => "flawless",
+            Self::Radiant => "radiant",
+        }
+    }
+
+    /// Chance, in percent, that a run gives a reward of this rarity.
+    /// Split evenly between the rewards of that rarity.
+    pub fn tier_chance(self, rarity: Rarity) -> f64 {
+        let [common, uncommon, rare] = match self {
+            Self::Intact => [76.0, 22.0, 2.0],
+            Self::Exceptional => [70.0, 26.0, 4.0],
+            Self::Flawless => [60.0, 34.0, 6.0],
+            Self::Radiant => [50.0, 40.0, 10.0],
+        };
+        match rarity {
+            Rarity::Common => common,
+            Rarity::Uncommon => uncommon,
+            Rarity::Rare => rare,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Rarity {
+    Common,
+    Uncommon,
+    Rare,
+}
+
+impl Rarity {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Common => "Common",
+            Self::Uncommon => "Uncommon",
+            Self::Rare => "Rare",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct RelicInfo {
+    /// Path without the refinement suffix; warframe.market uses this one.
+    pub base: String,
+    /// "Lith C4"
+    pub title: String,
+    pub era: String,
+    pub refinement: Refinement,
+    pub manifest: String,
+    pub vaulted: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Reward {
+    pub path: String,
+    pub rarity: Rarity,
+    pub count: u64,
+}
+
 #[derive(Default)]
 pub struct Catalog {
     items: HashMap<String, ItemInfo>,
+    relics: HashMap<String, RelicInfo>,
+    rewards: HashMap<String, Vec<Reward>>,
+    ducats: HashMap<String, u64>,
 }
 
 pub fn cache_dir() -> PathBuf {
@@ -77,15 +178,6 @@ fn load_file(name: &str, refresh: bool) -> Result<Map<String, Value>> {
     }
 }
 
-fn relic_quality(q: &str) -> &'static str {
-    match q {
-        "VPQ_BRONZE" => "Intact",
-        "VPQ_SILVER" => "Exceptional",
-        "VPQ_GOLD" => "Flawless",
-        "VPQ_PLATINUM" => "Radiant",
-        _ => "",
-    }
-}
 
 impl Catalog {
     pub fn load(refresh: bool) -> Result<Self> {
@@ -95,6 +187,8 @@ impl Catalog {
         };
 
         let mut items: HashMap<String, ItemInfo> = HashMap::new();
+        let mut relics = HashMap::new();
+        let mut ducats = HashMap::new();
         let mut recipes = Map::new();
 
         for &export in EXPORTS {
@@ -112,11 +206,16 @@ impl Catalog {
                 continue;
             }
             for (path, v) in &data {
-                let name = if export == "ExportRelics" {
-                    let era = v["era"].as_str().unwrap_or("");
-                    let cat = v["category"].as_str().unwrap_or("");
-                    let q = relic_quality(v["quality"].as_str().unwrap_or(""));
-                    format!("{era} {cat} Relic ({q})")
+                if let Some(d) = v["primeSellingPrice"].as_u64() {
+                    ducats.insert(path.clone(), d);
+                }
+                let relic = (export == "ExportRelics")
+                    .then(|| relic_info(path, v))
+                    .flatten();
+                let name = if let Some(r) = &relic {
+                    let name = format!("{} Relic ({})", r.title, r.refinement.label());
+                    relics.insert(path.clone(), r.clone());
+                    name
                 } else {
                     v["name"].as_str().and_then(&tr).unwrap_or_default()
                 };
@@ -158,6 +257,9 @@ impl Catalog {
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| pretty_path(result));
             let tradable = v["tradable"].as_bool().unwrap_or(false);
+            if let Some(d) = v["primeSellingPrice"].as_u64() {
+                ducats.insert(path.clone(), d);
+            }
             items.insert(
                 path.clone(),
                 ItemInfo {
@@ -168,7 +270,30 @@ impl Catalog {
             );
         }
 
-        Ok(Self { items })
+        let rewards = load_rewards(&relics, refresh)?;
+
+        Ok(Self {
+            items,
+            relics,
+            rewards,
+            ducats,
+        })
+    }
+
+    pub fn relic(&self, path: &str) -> Option<&RelicInfo> {
+        self.relics.get(path)
+    }
+
+    pub fn all_relics(&self) -> impl Iterator<Item = &RelicInfo> {
+        self.relics.values()
+    }
+
+    pub fn rewards(&self, manifest: &str) -> &[Reward] {
+        self.rewards.get(manifest).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    pub fn ducats(&self, path: &str) -> Option<u64> {
+        self.ducats.get(path).copied()
     }
 
     pub fn get(&self, path: &str) -> ItemInfo {
@@ -190,9 +315,65 @@ impl Catalog {
         self.items.contains_key(path)
     }
 
-    pub fn len(&self) -> usize {
-        self.items.len()
+}
+
+fn relic_info(path: &str, v: &Value) -> Option<RelicInfo> {
+    let refinement = Refinement::from_quality(v["quality"].as_str()?)?;
+    let suffix = match refinement {
+        Refinement::Intact => "Bronze",
+        Refinement::Exceptional => "Silver",
+        Refinement::Flawless => "Gold",
+        Refinement::Radiant => "Platinum",
+    };
+    let era = v["era"].as_str().unwrap_or("").to_owned();
+    let category = v["category"].as_str().unwrap_or("");
+    Some(RelicInfo {
+        base: path.strip_suffix(suffix).unwrap_or(path).to_owned(),
+        title: format!("{era} {category}"),
+        era,
+        refinement,
+        manifest: v["rewardManifest"].as_str()?.to_owned(),
+        vaulted: v.get("vaultedAt").is_some(),
+    })
+}
+
+/// Reward tables of the relics only; the export holds many other mission decks.
+fn load_rewards(
+    relics: &HashMap<String, RelicInfo>,
+    refresh: bool,
+) -> Result<HashMap<String, Vec<Reward>>> {
+    let data = load_file("ExportRewards", refresh)?;
+    let mut out = HashMap::new();
+    for r in relics.values() {
+        if out.contains_key(&r.manifest) {
+            continue;
+        }
+        let Some(tiers) = data.get(&r.manifest).and_then(Value::as_array) else {
+            continue;
+        };
+        let list = tiers
+            .iter()
+            .filter_map(Value::as_array)
+            .flatten()
+            .filter_map(|e| {
+                let rarity = match e["rarity"].as_str()? {
+                    "COMMON" => Rarity::Common,
+                    "UNCOMMON" => Rarity::Uncommon,
+                    "RARE" | "LEGENDARY" => Rarity::Rare,
+                    _ => return None,
+                };
+                // Rewards are listed as store items; the inventory uses the item itself.
+                let path = e["type"].as_str()?.replacen("/Lotus/StoreItems/", "/Lotus/", 1);
+                Some(Reward {
+                    path,
+                    rarity,
+                    count: e["itemCount"].as_u64().unwrap_or(1),
+                })
+            })
+            .collect();
+        out.insert(r.manifest.clone(), list);
     }
+    Ok(out)
 }
 
 /// Drops markup tags such as "<ARCHWING> " that the game turns into icons.

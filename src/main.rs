@@ -1,7 +1,9 @@
 mod api;
 mod catalog;
 mod inventory;
+mod market;
 mod memory;
+mod model;
 mod ui;
 
 fn main() -> eframe::Result {
@@ -26,7 +28,8 @@ fn main() -> eframe::Result {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Inframe")
             .with_app_id("inframe")
-            .with_inner_size([1100.0, 720.0]),
+            .with_inner_size([1280.0, 800.0])
+            .with_min_inner_size([960.0, 560.0]),
         ..Default::default()
     };
     eframe::run_native("Inframe", options, Box::new(|cc| Ok(Box::new(ui::App::new(cc)))))

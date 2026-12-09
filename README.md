@@ -1,6 +1,12 @@
 # Inframe
 
-A desktop viewer for your whole Warframe inventory, written in Rust with egui. It reads the session of the running game, downloads the inventory from Warframe's servers, and shows every item in one searchable, sortable table.
+A desktop viewer for your whole Warframe inventory, written in Rust with egui. It reads the session of the running game, downloads the inventory from Warframe's servers, and prices your tradable items and relics with warframe.market data.
+
+It has three tabs:
+
+- **Inventory** lists every item, with a category sidebar and a detail panel for the selected item.
+- **Trade** lists tradable items only, with price, cheapest listing, sales per day, ducats and the value of each stack. The total at the top adds up what is shown.
+- **Relics** lists your relics grouped across refinements. For the selected relic it shows each drop with its rarity, its chance from every refinement, its price and how many you own, plus the average platinum value of one run.
 
 ## How it reads the inventory
 
@@ -13,7 +19,27 @@ Warframe has no public inventory API. The game client itself fetches `GET https:
 
 Nothing is written to the game's memory and nothing is injected. The scan takes about 3 seconds.
 
-Item names come from [warframe-public-export-plus](https://github.com/calamity-inc/warframe-public-export-plus), cached in `~/.cache/inframe/export/`. Press "Update item data" after a game update.
+Item names come from [warframe-public-export-plus](https://github.com/calamity-inc/warframe-public-export-plus), cached in `~/.cache/inframe/export/`. After a game update, use "⋯" then "Update item names".
+
+## Prices
+
+Prices come from warframe.market, through two sources:
+
+- **Table prices** come from [relics.run](https://relics.run), which publishes warframe.market's statistics for every item once a day as one file. The price of an item is the median of yesterday's completed sales. When nothing sold, it is the cheapest listing of the day. The listing median is not used: it is weighted by quantity, so one seller with thousands of copies skews it. Mod and arcane prices use the rank you own: unranked, or maxed. Partly ranked copies are priced as unranked. The file is cached in `~/.cache/inframe/market/` and replaced once a day.
+- **Online sellers** in the detail panel come from the warframe.market API, for the selected item only. The request goes out after the selection stays on one item for 350 ms, to stay under the API's rate limit.
+
+## Relic drop chances
+
+Each relic has 3 common, 2 uncommon and 1 rare reward, read from the public export. A run's chance of each rarity depends on the refinement:
+
+| Refinement  | Common | Uncommon | Rare |
+|-------------|--------|----------|------|
+| Intact      | 76%    | 22%      | 2%   |
+| Exceptional | 70%    | 26%      | 4%   |
+| Flawless    | 60%    | 34%      | 6%   |
+| Radiant     | 50%    | 40%      | 10%  |
+
+That chance is split evenly between the rewards of the same rarity, so one common reward from an intact relic is 25.3%. The run value of a relic is the sum of chance times price over its rewards. "Value if you open them all" multiplies each refinement's run value by the copies you own.
 
 ### Tradability
 
@@ -38,7 +64,16 @@ sudo setcap cap_sys_ptrace=eip target/release/inframe
 cargo run --release
 ```
 
-Log in to Warframe fully, then press "Refresh from game" (or F5). Ctrl+F focuses the search box. Search terms match item names, and every word has to match. Click a column header to sort.
+Log in to Warframe fully, then press "Refresh from game".
+
+| Key            | Action                          |
+|----------------|---------------------------------|
+| F5             | Refresh from game               |
+| Ctrl+1/2/3     | Inventory, Trade, Relics tab    |
+| Ctrl+F         | Focus the search box            |
+| Esc            | Clear the search box            |
+
+Search terms match item names, and every word has to match. In the Relics tab, a search also matches the names of the drops, so "mag prime" lists the relics that drop Mag Prime parts. Click a column header to sort, and click it again to reverse the order. Click a row to open its details.
 
 To download the inventory without the window:
 

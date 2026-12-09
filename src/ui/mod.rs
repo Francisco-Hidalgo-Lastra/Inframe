@@ -1,0 +1,413 @@
+mod inventory_tab;
+mod relics_tab;
+mod trade_tab;
+mod widgets;
+
+use std::collections::HashMap;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+use eframe::egui::{self, RichText};
+use serde_json::Value;
+
+use crate::api::{self, Fetcher};
+use crate::catalog::Catalog;
+use crate::inventory::{self, Inventory};
+use crate::market::{self, Order, PriceBook};
+use crate::model::{MarketKey, Model};
+use widgets::{ACCENT, BAD, MUTED, fmt_num};
+
+enum Job {
+    Catalog(Result<Catalog, String>),
+    Prices(Result<PriceBook, String>),
+    Inventory(Result<Value, String>, Source),
+    Orders(MarketKey, Result<Vec<Order>, String>),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Source {
+    Game,
+    Disk,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Inventory,
+    Trade,
+    Relics,
+}
+
+pub enum Live {
+    Loading,
+    Done(Vec<Order>),
+    Failed(String),
+}
+
+/// State the tabs share: data, live order lookups, and pending actions.
+pub struct Shared {
+    pub model: Option<Model>,
+    pub prices_date: Option<String>,
+    pub prices_loading: bool,
+    live: HashMap<MarketKey, Live>,
+    /// The item whose live orders the detail panel wants, and since when.
+    wanted: Option<(MarketKey, Instant)>,
+}
+
+impl Shared {
+    /// Asks for live orders of an item. The request goes out once the
+    /// selection has stayed put briefly, so arrow-key browsing stays under
+    /// warframe.market's rate limit.
+    pub fn want_orders(&mut self, key: &MarketKey) -> Option<&Live> {
+        if !self.live.contains_key(key)
+            && self.wanted.as_ref().is_none_or(|(k, _)| k != key)
+        {
+            self.wanted = Some((key.clone(), Instant::now()));
+        }
+        self.live.get(key)
+    }
+}
+
+pub struct App {
+    tx: Sender<Job>,
+    rx: Receiver<Job>,
+    catalog: Option<Catalog>,
+    prices: Option<PriceBook>,
+    raw: Option<Value>,
+    inv: Option<Inventory>,
+    shared: Shared,
+    busy: Option<&'static str>,
+    error: Option<String>,
+    updated: Option<(SystemTime, Source)>,
+    fetcher: Arc<Mutex<Fetcher>>,
+    tab: Tab,
+    inventory_tab: inventory_tab::State,
+    trade_tab: trade_tab::State,
+    relics_tab: relics_tab::State,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        widgets::style(&cc.egui_ctx);
+        let (tx, rx) = channel();
+        let mut app = Self {
+            tx,
+            rx,
+            catalog: None,
+            prices: None,
+            raw: None,
+            inv: None,
+            shared: Shared {
+                model: None,
+                prices_date: None,
+                prices_loading: false,
+                live: HashMap::new(),
+                wanted: None,
+            },
+            busy: None,
+            error: None,
+            updated: None,
+            fetcher: Arc::default(),
+            tab: Tab::Inventory,
+            inventory_tab: Default::default(),
+            trade_tab: Default::default(),
+            relics_tab: Default::default(),
+        };
+        app.load_catalog(false, &cc.egui_ctx);
+        app.load_prices(false, &cc.egui_ctx);
+        app
+    }
+
+    fn spawn(&self, ctx: &egui::Context, f: impl FnOnce() -> Job + Send + 'static) {
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+            ctx.request_repaint();
+        });
+    }
+
+    fn load_catalog(&mut self, refresh: bool, ctx: &egui::Context) {
+        self.busy = Some(if refresh {
+            "Downloading item data"
+        } else {
+            "Loading item data"
+        });
+        self.spawn(ctx, move || {
+            Job::Catalog(Catalog::load(refresh).map_err(|e| format!("{e:#}")))
+        });
+    }
+
+    fn load_prices(&mut self, refresh: bool, ctx: &egui::Context) {
+        self.shared.prices_loading = true;
+        self.spawn(ctx, move || {
+            Job::Prices(PriceBook::load(refresh).map_err(|e| format!("{e:#}")))
+        });
+    }
+
+    fn fetch(&mut self, ctx: &egui::Context) {
+        self.busy = Some("Reading your session from the game");
+        self.error = None;
+        let fetcher = self.fetcher.clone();
+        self.spawn(ctx, move || {
+            let res = fetcher.lock().unwrap().fetch().map_err(|e| format!("{e:#}"));
+            Job::Inventory(res, Source::Game)
+        });
+    }
+
+    fn load_saved(&mut self, ctx: &egui::Context) {
+        self.spawn(ctx, || {
+            Job::Inventory(api::load_saved().map_err(|e| format!("{e:#}")), Source::Disk)
+        });
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        while let Ok(job) = self.rx.try_recv() {
+            match job {
+                Job::Catalog(res) => {
+                    self.busy = None;
+                    match res {
+                        Ok(c) => {
+                            self.catalog = Some(c);
+                            if self.raw.is_none() {
+                                self.load_saved(ctx);
+                            }
+                            self.reparse();
+                        }
+                        Err(e) => self.error = Some(format!("Item data: {e}")),
+                    }
+                }
+                Job::Prices(res) => {
+                    self.shared.prices_loading = false;
+                    match res {
+                        Ok(p) => {
+                            self.shared.prices_date = Some(p.date.clone());
+                            self.prices = Some(p);
+                            self.rebuild_model();
+                        }
+                        Err(e) => self.error = Some(format!("Prices: {e}")),
+                    }
+                }
+                Job::Inventory(Ok(v), source) => {
+                    self.busy = None;
+                    self.raw = Some(v);
+                    let mut when = SystemTime::now();
+                    if source == Source::Disk
+                        && let Ok(t) = std::fs::metadata(api::saved_inventory_path())
+                            .and_then(|m| m.modified())
+                    {
+                        when = t;
+                    }
+                    self.updated = Some((when, source));
+                    self.reparse();
+                }
+                // No saved copy on first start is normal.
+                Job::Inventory(Err(_), Source::Disk) => self.busy = None,
+                Job::Inventory(Err(e), Source::Game) => {
+                    self.busy = None;
+                    self.error = Some(e);
+                }
+                Job::Orders(key, res) => {
+                    let live = match res {
+                        Ok(o) => Live::Done(o),
+                        Err(e) => Live::Failed(e),
+                    };
+                    self.shared.live.insert(key, live);
+                }
+            }
+        }
+
+        // Send the debounced live order request.
+        if let Some((key, since)) = &self.shared.wanted {
+            let wait = Duration::from_millis(350);
+            if since.elapsed() >= wait {
+                let key = key.clone();
+                self.shared.wanted = None;
+                self.shared.live.insert(key.clone(), Live::Loading);
+                self.spawn(ctx, move || {
+                    let res = market::live_orders(&key.slug, key.rank, key.subtype)
+                        .map_err(|e| format!("{e:#}"));
+                    Job::Orders(key, res)
+                });
+            } else {
+                ctx.request_repaint_after(wait - since.elapsed());
+            }
+        }
+    }
+
+    fn reparse(&mut self) {
+        if let (Some(raw), Some(cat)) = (&self.raw, &self.catalog) {
+            self.inv = Some(inventory::parse(raw, cat));
+            self.rebuild_model();
+        }
+    }
+
+    fn rebuild_model(&mut self) {
+        if let (Some(inv), Some(cat)) = (&self.inv, &self.catalog) {
+            self.shared.model = Some(Model::new(inv, cat, self.prices.as_ref()));
+            self.inventory_tab.dirty = true;
+            self.trade_tab.dirty = true;
+            self.relics_tab.dirty = true;
+        }
+    }
+
+    fn header(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("INFRAME").size(20.0).strong().color(ACCENT));
+            ui.add_space(16.0);
+            for (tab, label) in [
+                (Tab::Inventory, "Inventory"),
+                (Tab::Trade, "Trade"),
+                (Tab::Relics, "Relics"),
+            ] {
+                if widgets::tab_button(ui, label, self.tab == tab).clicked() {
+                    self.tab = tab;
+                }
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let can = self.busy.is_none() && self.catalog.is_some();
+                let refresh = ui
+                    .add_enabled(can, widgets::primary_button("Refresh from game"))
+                    .on_hover_text("Reads your session from the running game and downloads your inventory. Shortcut: F5");
+                if refresh.clicked() {
+                    self.fetch(&ctx);
+                }
+                ui.menu_button("⋯", |ui| {
+                    if ui.button("Update item names").clicked() {
+                        self.load_catalog(true, &ctx);
+                        ui.close();
+                    }
+                    if ui.button("Update prices").clicked() {
+                        self.load_prices(true, &ctx);
+                        ui.close();
+                    }
+                });
+            });
+        });
+
+        if let Some(inv) = &self.inv {
+            ui.add_space(6.0);
+            let s = &inv.summary;
+            ui.horizontal(|ui| {
+                for (label, value) in [
+                    ("Platinum", s.platinum),
+                    ("Credits", s.credits),
+                    ("Endo", s.endo),
+                    ("Aya", s.aya),
+                    ("Trades left today", s.trades_left),
+                    ("Mastery rank", s.mastery_rank),
+                ] {
+                    widgets::stat(ui, label, &fmt_num(value));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.status(ui);
+                });
+            });
+        }
+
+        if let Some(e) = self.error.clone() {
+            ui.add_space(6.0);
+            egui::Frame::new()
+                .fill(BAD.linear_multiply(0.15))
+                .corner_radius(6.0)
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&e).color(BAD));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Dismiss").clicked() {
+                                self.error = None;
+                            }
+                        });
+                    });
+                });
+        }
+        ui.add_space(8.0);
+    }
+
+    fn status(&self, ui: &mut egui::Ui) {
+        if let Some(msg) = self.busy {
+            ui.label(RichText::new(msg).color(MUTED));
+            ui.spinner();
+            return;
+        }
+        let mut parts = Vec::new();
+        if let Some((t, src)) = self.updated {
+            parts.push(match src {
+                Source::Game => format!("Inventory updated {}", widgets::ago(t)),
+                Source::Disk => format!("Saved inventory from {}", widgets::ago(t)),
+            });
+        }
+        if self.shared.prices_loading {
+            parts.push("Loading prices".into());
+        } else if let Some(d) = &self.shared.prices_date {
+            parts.push(format!("Prices from {d}"));
+        }
+        // Newest first reads better right-aligned, so lay the lines out top-down.
+        ui.vertical(|ui| {
+            for p in parts {
+                ui.label(RichText::new(p).size(12.5).color(MUTED));
+            }
+        });
+    }
+
+    fn empty_state(&self, ui: &mut egui::Ui) {
+        ui.add_space(80.0);
+        ui.vertical_centered(|ui| {
+            if self.busy.is_some() {
+                ui.spinner();
+                return;
+            }
+            ui.label(RichText::new("No inventory yet").size(18.0).strong());
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("Start Warframe and log in, then press Refresh from game.")
+                    .color(MUTED),
+            );
+        });
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.poll(&ctx);
+
+        let mut refresh = false;
+        ctx.input(|i| {
+            refresh = i.key_pressed(egui::Key::F5);
+            if i.modifiers.command {
+                if i.key_pressed(egui::Key::Num1) {
+                    self.tab = Tab::Inventory;
+                }
+                if i.key_pressed(egui::Key::Num2) {
+                    self.tab = Tab::Trade;
+                }
+                if i.key_pressed(egui::Key::Num3) {
+                    self.tab = Tab::Relics;
+                }
+            }
+        });
+        if refresh && self.busy.is_none() && self.catalog.is_some() {
+            self.fetch(&ctx);
+        }
+
+        egui::Panel::top("header")
+            .frame(widgets::header_frame())
+            .show(ui, |ui| self.header(ui));
+
+        if self.shared.model.is_none() {
+            egui::CentralPanel::default().show(ui, |ui| self.empty_state(ui));
+            return;
+        }
+
+        match self.tab {
+            Tab::Inventory => self.inventory_tab.show(ui, &mut self.shared),
+            Tab::Trade => self.trade_tab.show(ui, &mut self.shared),
+            Tab::Relics => self.relics_tab.show(ui, &mut self.shared),
+        }
+    }
+}
