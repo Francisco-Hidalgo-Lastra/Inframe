@@ -45,6 +45,8 @@ pub struct State {
     view: Vec<usize>,
     /// Multiplier on set prices in the WTS message.
     markup: f64,
+    /// First word of the WTS message: "WTS" or "Vendo".
+    prefix: &'static str,
     /// The message the button copied last.
     wts_copied: Option<String>,
 }
@@ -62,6 +64,7 @@ impl Default for State {
             selected: None,
             view: Vec::new(),
             markup: 1.0,
+            prefix: "WTS",
             wts_copied: None,
         }
     }
@@ -85,7 +88,7 @@ const CHAT_LIMIT: usize = 180;
 /// fit in one chat line: warframes first, then everything else, each group
 /// from the highest price down, with unpriced sets last. Each price is the set price times `markup`, rounded
 /// to the nearest 5p; sets without a price get no number.
-fn wts_message(sets: &[PrimeSet], markup: f64) -> Option<String> {
+fn wts_message(sets: &[PrimeSet], markup: f64, prefix: &str) -> Option<String> {
     let mut complete: Vec<&PrimeSet> = sets.iter().filter(|s| s.complete > 0).collect();
     let price = |s: &PrimeSet| s.price.and_then(|p| p.value());
     complete.sort_by(|a, b| {
@@ -97,7 +100,7 @@ fn wts_message(sets: &[PrimeSet], markup: f64) -> Option<String> {
             })
             .then(a.name.cmp(&b.name))
     });
-    let mut msg = String::from("WTS");
+    let mut msg = String::from(prefix);
     for s in complete {
         let price = price(s);
         let link = match price {
@@ -109,7 +112,7 @@ fn wts_message(sets: &[PrimeSet], markup: f64) -> Option<String> {
         }
         msg.push_str(&link);
     }
-    (msg.len() > 3).then_some(msg)
+    (msg.len() > prefix.len()).then_some(msg)
 }
 
 /// `price` times `markup`, rounded to the nearest 5 platinum, at least 5.
@@ -199,7 +202,7 @@ impl State {
 
     /// Copies the complete sets that fit in one chat line, with prices.
     fn wts_button(&mut self, ui: &mut egui::Ui, model: &Model) {
-        let message = wts_message(&model.sets, self.markup);
+        let message = wts_message(&model.sets, self.markup, self.prefix);
         ui.horizontal(|ui| {
             let Some(message) = message else {
                 ui.add_enabled(false, egui::Button::new("Copy WTS message"))
@@ -214,6 +217,16 @@ impl State {
             }
             ui.add(egui::DragValue::new(&mut self.markup).range(0.1..=10.0).speed(0.01).prefix("×").max_decimals(2))
                 .on_hover_text("Markup on set prices in the WTS message. Prices round to the nearest 5p.");
+            egui::ComboBox::from_id_salt("wts-prefix")
+                .selected_text(self.prefix)
+                .width(60.0)
+                .show_ui(ui, |ui| {
+                    for p in ["WTS", "Vendo"] {
+                        ui.selectable_value(&mut self.prefix, p, p);
+                    }
+                })
+                .response
+                .on_hover_text("First word of the message");
         });
         if let Some(m) = &self.wts_copied {
             ui.add(egui::Label::new(RichText::new(format!("Copied: {m}")).size(12.0).color(MUTED)).wrap());
@@ -476,6 +489,12 @@ mod tests {
         }
     }
 
+    fn mesa_only() -> PrimeSet {
+        let mut mesa = set("Mesa Prime", "Warframes", 1);
+        mesa.price = Some(market::Price { sold_median: Some(120.0), ..Default::default() });
+        mesa
+    }
+
     #[test]
     fn wts_order_prices_and_limit() {
         let mut braton = set("Braton Prime", "Primary", 1);
@@ -495,17 +514,22 @@ mod tests {
             mesa,
         ];
         assert_eq!(
-            wts_message(&sets, 1.0).as_deref(),
+            wts_message(&sets, 1.0, "WTS").as_deref(),
             Some("WTS [Mesa Prime] 120p [Valkyr Prime] 80p [Chroma Prime] [Rubico Prime] 60p [Braton Prime] 25p")
         );
         assert_eq!(
-            wts_message(&sets, 1.5).as_deref(),
+            wts_message(&sets, 1.5, "WTS").as_deref(),
             Some("WTS [Mesa Prime] 180p [Valkyr Prime] 120p [Chroma Prime] [Rubico Prime] 90p [Braton Prime] 35p")
         );
-        assert_eq!(wts_message(&[set("Ash Prime", "Warframes", 0)], 1.0), None);
+        assert_eq!(wts_message(&[set("Ash Prime", "Warframes", 0)], 1.0, "WTS"), None);
 
         let many: Vec<PrimeSet> = (0..40).map(|i| set(&format!("Frame{i:02} Prime"), "Warframes", 1)).collect();
-        let msg = wts_message(&many, 1.0).unwrap();
+        let msg = wts_message(&many, 1.0, "WTS").unwrap();
+        assert_eq!(
+            wts_message(&[mesa_only()], 1.0, "Vendo").as_deref(),
+            Some("Vendo [Mesa Prime] 120p")
+        );
+        assert_eq!(wts_message(&[set("Ash Prime", "Warframes", 0)], 1.0, "Vendo"), None);
         assert!(msg.starts_with("WTS [Frame00 Prime]") && msg.chars().count() <= CHAT_LIMIT);
     }
 }
