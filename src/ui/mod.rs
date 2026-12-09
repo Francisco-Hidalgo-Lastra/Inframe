@@ -1,5 +1,7 @@
 mod inventory_tab;
 mod relics_tab;
+mod sets_tab;
+mod stats_tab;
 mod trade_tab;
 mod widgets;
 
@@ -16,7 +18,7 @@ use crate::catalog::Catalog;
 use crate::inventory::{self, Inventory};
 use crate::market::{self, Order, PriceBook};
 use crate::model::{MarketKey, Model};
-use widgets::{ACCENT, BAD, MUTED, fmt_num};
+use widgets::{ACCENT, BAD, MUTED};
 
 enum Job {
     Catalog(Result<Catalog, String>),
@@ -36,6 +38,8 @@ enum Tab {
     Inventory,
     Trade,
     Relics,
+    Sets,
+    Stats,
 }
 
 pub enum Live {
@@ -84,6 +88,7 @@ pub struct App {
     inventory_tab: inventory_tab::State,
     trade_tab: trade_tab::State,
     relics_tab: relics_tab::State,
+    sets_tab: sets_tab::State,
 }
 
 impl App {
@@ -112,6 +117,7 @@ impl App {
             inventory_tab: Default::default(),
             trade_tab: Default::default(),
             relics_tab: Default::default(),
+            sets_tab: Default::default(),
         };
         app.load_catalog(false, &cc.egui_ctx);
         app.load_prices(false, &cc.egui_ctx);
@@ -248,6 +254,7 @@ impl App {
             self.inventory_tab.dirty = true;
             self.trade_tab.dirty = true;
             self.relics_tab.dirty = true;
+            self.sets_tab.dirty = true;
         }
     }
 
@@ -261,6 +268,8 @@ impl App {
                 (Tab::Inventory, "Inventory"),
                 (Tab::Trade, "Trade"),
                 (Tab::Relics, "Relics"),
+                (Tab::Sets, "Prime sets"),
+                (Tab::Stats, "Stats"),
             ] {
                 if widgets::tab_button(ui, label, self.tab == tab).clicked() {
                     self.tab = tab;
@@ -285,28 +294,10 @@ impl App {
                         ui.close();
                     }
                 });
+                ui.add_space(12.0);
+                self.status(ui);
             });
         });
-
-        if let Some(inv) = &self.inv {
-            ui.add_space(6.0);
-            let s = &inv.summary;
-            ui.horizontal(|ui| {
-                for (label, value) in [
-                    ("Platinum", s.platinum),
-                    ("Credits", s.credits),
-                    ("Endo", s.endo),
-                    ("Aya", s.aya),
-                    ("Trades left today", s.trades_left),
-                    ("Mastery rank", s.mastery_rank),
-                ] {
-                    widgets::stat(ui, label, &fmt_num(value));
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    self.status(ui);
-                });
-            });
-        }
 
         if let Some(e) = self.error.clone() {
             ui.add_space(6.0);
@@ -389,6 +380,12 @@ impl eframe::App for App {
                 if i.key_pressed(egui::Key::Num3) {
                     self.tab = Tab::Relics;
                 }
+                if i.key_pressed(egui::Key::Num4) {
+                    self.tab = Tab::Sets;
+                }
+                if i.key_pressed(egui::Key::Num5) {
+                    self.tab = Tab::Stats;
+                }
             }
         });
         if refresh && self.busy.is_none() && self.catalog.is_some() {
@@ -408,6 +405,12 @@ impl eframe::App for App {
             Tab::Inventory => self.inventory_tab.show(ui, &mut self.shared),
             Tab::Trade => self.trade_tab.show(ui, &mut self.shared),
             Tab::Relics => self.relics_tab.show(ui, &mut self.shared),
+            Tab::Sets => self.sets_tab.show(ui, &mut self.shared),
+            Tab::Stats => {
+                if let (Some(inv), Some(model)) = (&self.inv, &self.shared.model) {
+                    stats_tab::show(ui, &inv.summary, model);
+                }
+            }
         }
     }
 }

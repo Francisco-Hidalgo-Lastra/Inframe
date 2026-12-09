@@ -2,11 +2,13 @@
 
 A desktop viewer for your whole Warframe inventory, written in Rust with egui. It reads the session of the running game, downloads the inventory from Warframe's servers, and prices your tradable items and relics with warframe.market data.
 
-It has three tabs:
+It has five tabs:
 
 - **Inventory** lists every item, with a category sidebar and a detail panel for the selected item.
 - **Trade** lists tradable items only, with price, cheapest listing, sales per day, ducats and the value of each stack. The total at the top adds up what is shown.
 - **Relics** lists your relics grouped across refinements. For the selected relic it shows each drop with its rarity, its chance from every refinement, its price and how many you own, plus the average platinum value of one run.
+- **Prime sets** lists every prime set you hold at least one part of, complete or not. For the selected set it shows each part with how many one set needs, how many you own, its price, its ducats and the relics that drop it, plus the set price and what the missing parts cost.
+- **Stats** shows your platinum, credits, endo, aya, mastery rank and trades left today, and totals for the inventory.
 
 ## How it reads the inventory
 
@@ -84,3 +86,7 @@ inframe --dump inventory.json
 ## Risk
 
 Digital Extremes does not document `inventory.php` for third parties. Their third-party software policy says such tools are used at your own risk. Inframe only sends the same read request the game sends.
+
+## Prime sets
+
+Inframe reads the sets from the recipes in the public export. A set is the main blueprint of a prime item plus the parts that blueprint takes. A part is anything with a ducat value, a component whose blueprint has one, or another prime item: Akbronco Prime takes two Bronco Primes. Warframe and companion parts count whether you hold the blueprint or the built component. A set is complete when you own every part it needs, the main blueprint included. Prime blueprints are listed under "Prime parts" in the inventory.

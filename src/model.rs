@@ -73,9 +73,81 @@ impl RelicGroup {
     }
 }
 
+pub struct SetPart {
+    /// Tradable path, also the one relics drop.
+    pub path: String,
+    pub name: String,
+    pub needed: u64,
+    /// Copies owned, unbuilt and built together.
+    pub owned: u64,
+    /// Of `owned`, the copies already built into a component.
+    pub built: u64,
+    pub price: Option<Price>,
+    pub ducats: Option<u64>,
+}
+
+impl SetPart {
+    pub fn missing(&self) -> u64 {
+        self.needed.saturating_sub(self.owned)
+    }
+}
+
+pub struct PrimeSet {
+    /// "Ash Prime"
+    pub name: String,
+    pub kind: &'static str,
+    pub parts: Vec<SetPart>,
+    /// Full sets the parts make.
+    pub complete: u64,
+    /// Copies of the finished item.
+    pub finished: u64,
+    pub price: Option<Price>,
+    pub slug: Option<String>,
+    pub vaulted: bool,
+}
+
+impl PrimeSet {
+    pub fn parts_needed(&self) -> u64 {
+        self.parts.iter().map(|p| p.needed).sum()
+    }
+
+    /// Parts held toward the next set, capped at what one set takes.
+    pub fn parts_held(&self) -> u64 {
+        self.parts
+            .iter()
+            .map(|p| p.owned.saturating_sub(self.complete * p.needed).min(p.needed))
+            .sum()
+    }
+
+    /// Market price of the parts the next set still lacks, when all are priced.
+    pub fn missing_cost(&self) -> Option<f64> {
+        self.parts
+            .iter()
+            .map(|p| {
+                let short = (p.needed * (self.complete + 1)).saturating_sub(p.owned);
+                if short == 0 {
+                    Some(0.0)
+                } else {
+                    p.price.and_then(|x| x.value()).map(|v| v * short as f64)
+                }
+            })
+            .sum()
+    }
+
+    /// Sum of the part prices for one set, when all are priced.
+    pub fn parts_value(&self) -> Option<f64> {
+        self.parts
+            .iter()
+            .map(|p| p.price.and_then(|x| x.value()).map(|v| v * p.needed as f64))
+            .sum()
+    }
+}
+
 pub struct Model {
     pub items: Vec<Item>,
     pub relics: Vec<RelicGroup>,
+    /// Prime sets with at least one part owned.
+    pub sets: Vec<PrimeSet>,
     /// For each relic reward, the relics that drop it.
     pub drops_from: HashMap<String, Vec<(String, Rarity)>>,
 }
@@ -168,9 +240,12 @@ impl Model {
             list.dedup();
         }
 
+        let sets = prime_sets(cat, prices, &owned);
+
         Self {
             items,
             relics,
+            sets,
             drops_from,
         }
     }
@@ -205,4 +280,76 @@ fn drops(
         .collect();
     out.sort_by(|a, b| b.rarity.cmp(&a.rarity).then_with(|| a.name.cmp(&b.name)));
     out
+}
+
+fn prime_sets(
+    cat: &Catalog,
+    prices: Option<&PriceBook>,
+    owned: &HashMap<&str, u64>,
+) -> Vec<PrimeSet> {
+    let count = |p: &str| owned.get(p).copied().unwrap_or(0);
+    let mut out = Vec::new();
+    for def in cat.sets() {
+        let mut parts = vec![SetPart {
+            name: cat.get(&def.blueprint).name,
+            path: def.blueprint.clone(),
+            needed: 1,
+            owned: count(&def.blueprint),
+            built: 0,
+            price: prices.and_then(|p| p.price(&def.blueprint, None, None)),
+            ducats: cat.ducats(&def.blueprint),
+        }];
+        for d in &def.parts {
+            let built = d.built.as_deref().map(count).unwrap_or(0);
+            parts.push(SetPart {
+                name: cat.get(&d.path).name,
+                path: d.path.clone(),
+                needed: d.needed,
+                owned: count(&d.path) + built,
+                built,
+                price: prices.and_then(|p| p.price(&d.path, None, None)),
+                ducats: cat.ducats(&d.path),
+            });
+        }
+        if parts.iter().all(|p| p.owned == 0) {
+            continue;
+        }
+        let complete = parts.iter().map(|p| p.owned / p.needed.max(1)).min().unwrap_or(0);
+        let mitem = prices.and_then(|p| p.item(&def.result));
+        out.push(PrimeSet {
+            name: cat.get(&def.result).name,
+            kind: def.kind,
+            parts,
+            complete,
+            finished: count(&def.result),
+            price: prices.and_then(|p| p.price(&def.result, None, None)),
+            slug: mitem.map(|m| m.slug.clone()),
+            vaulted: mitem.is_some_and(|m| m.vaulted),
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Prints the prime sets of the saved inventory: `cargo test -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs a saved inventory and item data"]
+    fn saved_inventory_sets() {
+        let cat = Catalog::load(false).unwrap();
+        let prices = PriceBook::load(false).ok();
+        let raw = crate::api::load_saved().unwrap();
+        let inv = crate::inventory::parse(&raw, &cat);
+        let model = Model::new(&inv, &cat, prices.as_ref());
+        let complete = model.sets.iter().filter(|s| s.complete > 0).count();
+        println!("sets {}, complete {complete}", model.sets.len());
+        for s in model.sets.iter().filter(|s| s.name.starts_with("Ak") || s.name.starts_with("Helios") || s.name.starts_with("Ash")).take(8) {
+            println!("{} [{}] complete {} price {:?}", s.name, s.kind, s.complete, s.price.and_then(|p| p.value()));
+            for p in &s.parts {
+                println!("    {} {}/{} built {} {:?}", p.name, p.owned, p.needed, p.built, p.price.and_then(|x| x.value()));
+            }
+        }
+    }
 }
