@@ -81,29 +81,25 @@ fn progress(s: &PrimeSet) -> f64 {
 /// Warframe's chat cuts messages longer than this.
 const CHAT_LIMIT: usize = 180;
 
-/// Order of set types in the WTS message: warframes, then weapons, then the rest.
-const WTS_ORDER: [&str; 9] = [
-    "Warframes",
-    "Primary",
-    "Secondary",
-    "Melee",
-    "Companion weapons",
-    "Arch-guns",
-    "Arch-melee",
-    "Archwings",
-    "Companions",
-];
-
 /// "WTS [Chroma Prime] 120p [Valkyr Prime] 85p" for the complete sets that
-/// fit in one chat line. Each price is the set price times `markup`, rounded
+/// fit in one chat line: warframes first, then everything else, each group
+/// from the highest price down, with unpriced sets last. Each price is the set price times `markup`, rounded
 /// to the nearest 5p; sets without a price get no number.
 fn wts_message(sets: &[PrimeSet], markup: f64) -> Option<String> {
     let mut complete: Vec<&PrimeSet> = sets.iter().filter(|s| s.complete > 0).collect();
-    let rank = |k: &str| WTS_ORDER.iter().position(|&o| o == k).unwrap_or(WTS_ORDER.len());
-    complete.sort_by(|a, b| rank(a.kind).cmp(&rank(b.kind)).then(a.name.cmp(&b.name)));
+    let price = |s: &PrimeSet| s.price.and_then(|p| p.value());
+    complete.sort_by(|a, b| {
+        (b.kind == "Warframes")
+            .cmp(&(a.kind == "Warframes"))
+            .then_with(|| match (price(a), price(b)) {
+                (Some(x), Some(y)) => y.total_cmp(&x),
+                (a, b) => b.is_some().cmp(&a.is_some()),
+            })
+            .then(a.name.cmp(&b.name))
+    });
     let mut msg = String::from("WTS");
     for s in complete {
-        let price = s.price.and_then(|p| p.value());
+        let price = price(s);
         let link = match price {
             Some(p) => format!(" [{}] {}p", s.name, wts_price(p, markup)),
             None => format!(" [{}]", s.name),
@@ -211,7 +207,7 @@ impl State {
                 return;
             };
             let hover = "Copies your complete prime sets with prices as a trade chat message, \
-                warframes first, then weapons, as many as fit in 180 characters.";
+                warframes first, then the rest, highest price first, as many as fit in 180 characters.";
             if ui.button("Copy WTS message").on_hover_text(hover).clicked() {
                 ui.ctx().copy_text(message.clone());
                 self.wts_copied = Some(message);
@@ -486,14 +482,25 @@ mod tests {
         braton.price = Some(market::Price { sold_median: Some(23.0), ..Default::default() });
         let mut valkyr = set("Valkyr Prime", "Warframes", 2);
         valkyr.price = Some(market::Price { sold_median: Some(81.0), ..Default::default() });
-        let sets = vec![braton, valkyr, set("Ash Prime", "Warframes", 0), set("Chroma Prime", "Warframes", 1)];
+        let mut mesa = set("Mesa Prime", "Warframes", 1);
+        mesa.price = Some(market::Price { sold_median: Some(120.0), ..Default::default() });
+        let mut rubico = set("Rubico Prime", "Primary", 1);
+        rubico.price = Some(market::Price { sold_median: Some(60.0), ..Default::default() });
+        let sets = vec![
+            braton,
+            valkyr,
+            rubico,
+            set("Ash Prime", "Warframes", 0),
+            set("Chroma Prime", "Warframes", 1),
+            mesa,
+        ];
         assert_eq!(
             wts_message(&sets, 1.0).as_deref(),
-            Some("WTS [Chroma Prime] [Valkyr Prime] 80p [Braton Prime] 25p")
+            Some("WTS [Mesa Prime] 120p [Valkyr Prime] 80p [Chroma Prime] [Rubico Prime] 60p [Braton Prime] 25p")
         );
         assert_eq!(
             wts_message(&sets, 1.5).as_deref(),
-            Some("WTS [Chroma Prime] [Valkyr Prime] 120p [Braton Prime] 35p")
+            Some("WTS [Mesa Prime] 180p [Valkyr Prime] 120p [Chroma Prime] [Rubico Prime] 90p [Braton Prime] 35p")
         );
         assert_eq!(wts_message(&[set("Ash Prime", "Warframes", 0)], 1.0), None);
 
