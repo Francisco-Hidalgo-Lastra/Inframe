@@ -52,6 +52,8 @@ pub struct RelicGroup {
     pub owned: [u64; 4],
     /// Average platinum value of one run, per refinement.
     pub ev: [f64; 4],
+    /// Market price of one intact relic.
+    pub price: Option<Price>,
     pub drops: Vec<Drop>,
     pub slug: Option<String>,
 }
@@ -67,6 +69,11 @@ impl RelicGroup {
             .filter(|&i| self.owned[i] > 0)
             .map(|i| self.ev[i])
             .fold(0.0, f64::max)
+    }
+
+    /// Market price of one intact relic.
+    pub fn intact_price(&self) -> Option<f64> {
+        self.price.and_then(|p| p.value())
     }
 }
 
@@ -182,6 +189,7 @@ impl Model {
                     vaulted: mitem.map(|m| m.vaulted).unwrap_or(info.vaulted),
                     owned: [0; 4],
                     ev: [0.0; 4],
+                    price: prices.and_then(|p| p.price(&info.base, None, Some("intact"))),
                     drops: drops(cat, prices, &info.manifest, &owned),
                     slug: mitem.map(|m| m.slug.clone()),
                 }

@@ -12,6 +12,7 @@ enum Sort {
     Name,
     Owned,
     Value,
+    Price,
 }
 
 pub struct State {
@@ -75,6 +76,10 @@ impl State {
                 Sort::Name => by_name,
                 Sort::Owned => a.total_owned().cmp(&b.total_owned()).then(by_name),
                 Sort::Value => a.best_owned_ev().total_cmp(&b.best_owned_ev()).then(by_name),
+                Sort::Price => {
+                    let p = |g: &RelicGroup| g.intact_price().unwrap_or(-1.0);
+                    p(a).total_cmp(&p(b)).then(by_name)
+                }
             };
             if self.descending { ord.reverse() } else { ord }
         });
@@ -140,7 +145,7 @@ impl State {
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
             .column(Column::remainder().at_least(130.0).clip(true))
             .column(Column::exact(140.0))
-            .column(Column::exact(70.0))
+            .columns(Column::exact(64.0), 2)
             .header(ROW_H, |mut h| {
                 let (s, d) = (&mut self.sort, &mut self.descending);
                 h.col(|ui| resort |= widgets::sort_header(ui, "Relic", Sort::Name, s, d, false));
@@ -150,6 +155,11 @@ impl State {
                 })
                 .1
                 .on_hover_text("Average platinum value of one run, for the best refinement you own");
+                h.col(|ui| {
+                    resort |= widgets::sort_header(ui, "Price", Sort::Price, s, d, true);
+                })
+                .1
+                .on_hover_text("What one intact relic sells for on warframe.market");
             })
             .body(|body| {
                 body.rows(ROW_H, self.view.len(), |mut row| {
@@ -177,6 +187,12 @@ impl State {
                             ui.label(RichText::new(fmt_plat(g.best_owned_ev())).monospace().color(ACCENT));
                         });
                     });
+                    row.col(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let p = g.intact_price().map(fmt_plat).unwrap_or_else(|| "–".into());
+                            ui.label(RichText::new(p).monospace());
+                        });
+                    });
                     if row.response().clicked() {
                         clicked = Some(idx);
                     }
@@ -196,6 +212,9 @@ fn details(ui: &mut egui::Ui, g: &RelicGroup) {
         ui.label(RichText::new(format!("{} Relic", g.title)).size(22.0).strong());
         if g.vaulted {
             widgets::chip(ui, "Vaulted", BAD);
+        }
+        if let Some(p) = g.intact_price() {
+            ui.label(RichText::new(format!("Intact sells for {}", fmt_plat(p))).color(ACCENT));
         }
         if let Some(slug) = &g.slug {
             ui.hyperlink_to("warframe.market", market::item_url(slug));
