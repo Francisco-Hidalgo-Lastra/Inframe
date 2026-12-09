@@ -1,4 +1,5 @@
 mod inventory_tab;
+mod planner_tab;
 mod relics_tab;
 mod sets_tab;
 mod stats_tab;
@@ -37,6 +38,7 @@ enum Tab {
     Inventory,
     Relics,
     Sets,
+    Planner,
     Stats,
 }
 
@@ -86,6 +88,7 @@ pub struct App {
     inventory_tab: inventory_tab::State,
     relics_tab: relics_tab::State,
     sets_tab: sets_tab::State,
+    planner_tab: planner_tab::State,
 }
 
 impl App {
@@ -114,6 +117,7 @@ impl App {
             inventory_tab: Default::default(),
             relics_tab: Default::default(),
             sets_tab: Default::default(),
+            planner_tab: Default::default(),
         };
         app.load_catalog(false, &cc.egui_ctx);
         app.load_prices(false, &cc.egui_ctx);
@@ -250,6 +254,7 @@ impl App {
             self.inventory_tab.dirty = true;
             self.relics_tab.dirty = true;
             self.sets_tab.dirty = true;
+            self.planner_tab.dirty = true;
         }
     }
 
@@ -263,6 +268,7 @@ impl App {
                 (Tab::Inventory, "Inventory"),
                 (Tab::Relics, "Relics"),
                 (Tab::Sets, "Prime sets"),
+                (Tab::Planner, "Planner"),
                 (Tab::Stats, "Stats"),
             ] {
                 if widgets::tab_button(ui, label, self.tab == tab).clicked() {
@@ -361,22 +367,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.poll(&ctx);
 
-        let mut refresh = false;
-        ctx.input(|i| {
-            refresh = i.key_pressed(egui::Key::F5);
-            if i.modifiers.command {
-                for (key, tab) in [
-                    (egui::Key::Num1, Tab::Inventory),
-                    (egui::Key::Num2, Tab::Relics),
-                    (egui::Key::Num3, Tab::Sets),
-                    (egui::Key::Num4, Tab::Stats),
-                ] {
-                    if i.key_pressed(key) {
-                        self.tab = tab;
-                    }
-                }
-            }
-        });
+        let refresh = ctx.input(|i| i.key_pressed(egui::Key::F5));
         if refresh && self.busy.is_none() && self.catalog.is_some() {
             self.fetch(&ctx);
         }
@@ -394,6 +385,7 @@ impl eframe::App for App {
             Tab::Inventory => self.inventory_tab.show(ui, &mut self.shared),
             Tab::Relics => self.relics_tab.show(ui, &mut self.shared),
             Tab::Sets => self.sets_tab.show(ui, &mut self.shared),
+            Tab::Planner => self.planner_tab.show(ui, &mut self.shared),
             Tab::Stats => {
                 if let (Some(inv), Some(model)) = (&self.inv, &self.shared.model) {
                     stats_tab::show(ui, &inv.summary, model);

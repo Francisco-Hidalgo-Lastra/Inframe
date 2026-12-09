@@ -33,6 +33,7 @@ impl Item {
 }
 
 pub struct Drop {
+    pub path: String,
     pub name: String,
     pub rarity: Rarity,
     pub count: u64,
@@ -255,6 +256,7 @@ fn drops(
                 chance,
                 price: prices.and_then(|p| p.price(&d.path, None, None)),
                 owned: owned.get(d.path.as_str()).copied().unwrap_or(0),
+                path: d.path.clone(),
             }
         })
         .collect();

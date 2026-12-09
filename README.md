@@ -2,11 +2,12 @@
 
 A desktop viewer for your whole Warframe inventory, written in Rust with egui. It reads the session of the running game, downloads the inventory from Warframe's servers, and prices your tradable items and relics with warframe.market data.
 
-It has four tabs:
+It has five tabs:
 
 - **Inventory** lists every item with its quantity, price and stack value, and a category sidebar. "Only tradable items" hides the rest. The detail panel shows the price, the three cheapest sellers online now, a link to warframe.market and a button that copies a WTS message.
 - **Relics** lists your relics grouped across refinements. For the selected relic it shows the run value of each refinement, then each drop with its rarity, its chance from the best refinement you own, its price and how many you own.
 - **Prime sets** lists every prime set you hold at least one part of, complete or not. For the selected set it shows the set price, what the missing parts cost, and each part with how many you own out of how many the set needs, its price and the relics that drop it.
+- **Planner** ranks the relics you own, one row per refinement, by how much they help finish your prime sets. "Incomplete" is the expected platinum per run from parts your incomplete sets are missing: the sum of drop chance times part price. "Complete" is the same for the parts of one more copy of a set you have completed. The list sorts by the sum of both. The detail panel shows each drop with its chance, its price and the set that needs it.
 - **Stats** shows your platinum, credits, endo, aya, mastery rank and trades left today, plus totals for tradable items, relics and prime sets.
 
 ## How it reads the inventory
@@ -70,7 +71,6 @@ Log in to Warframe fully, then press "Refresh from game".
 | Key            | Action                          |
 |----------------|---------------------------------|
 | F5             | Refresh from game               |
-| Ctrl+1 to 4     | Inventory, Relics, Prime sets, Stats tab |
 | Ctrl+F         | Focus the search box            |
 | Esc            | Clear the search box            |
 
