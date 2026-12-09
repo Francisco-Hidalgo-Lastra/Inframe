@@ -70,7 +70,7 @@ Log in to Warframe fully, then press "Refresh from game".
 | Key            | Action                          |
 |----------------|---------------------------------|
 | F5             | Refresh from game               |
-| Ctrl+1/2/3     | Inventory, Trade, Relics tab    |
+| Ctrl+1 to 4     | Inventory, Relics, Prime sets, Stats tab |
 | Ctrl+F         | Focus the search box            |
 | Esc            | Clear the search box            |
 
