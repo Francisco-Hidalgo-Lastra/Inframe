@@ -2,7 +2,7 @@ use eframe::egui::{self, Color32, Margin, RichText};
 use egui_extras::{Column, TableBuilder};
 
 use super::Shared;
-use super::widgets::{self, ACCENT, BAD, GOOD, MUTED, RAISED, ROW_H, fmt_num, fmt_plat};
+use super::widgets::{self, ACCENT, BAD, MUTED, RAISED, ROW_H, fmt_num, fmt_plat};
 use crate::catalog::Refinement;
 use crate::market;
 use crate::model::{Model, RelicGroup};
@@ -100,7 +100,7 @@ impl State {
             .frame(widgets::central_frame())
             .show(ui, |ui| match self.selected.and_then(|i| model.relics.get(i)) {
                 Some(g) => {
-                    egui::ScrollArea::vertical().show(ui, |ui| details(ui, g, shared.prices_date.is_some()));
+                    egui::ScrollArea::vertical().show(ui, |ui| details(ui, g));
                 }
                 None => {
                     ui.add_space(60.0);
@@ -112,17 +112,6 @@ impl State {
     }
 
     fn list(&mut self, ui: &mut egui::Ui, model: &Model) {
-        let total: u64 = model.relics.iter().map(|g| g.total_owned()).sum();
-        let value: f64 = model
-            .relics
-            .iter()
-            .map(|g| (0..4).map(|i| g.owned[i] as f64 * g.ev[i]).sum::<f64>())
-            .sum();
-        ui.horizontal(|ui| {
-            widgets::stat(ui, "Relics owned", &fmt_num(total));
-            widgets::stat(ui, "Value if you open them all", &fmt_plat(value));
-        });
-        ui.add_space(8.0);
         if widgets::search_box(ui, &mut self.search, "Relic or part name  (Ctrl+F)", ui.available_width() - 40.0) {
             self.dirty = true;
         }
@@ -202,13 +191,11 @@ impl State {
     }
 }
 
-fn details(ui: &mut egui::Ui, g: &RelicGroup, have_prices: bool) {
+fn details(ui: &mut egui::Ui, g: &RelicGroup) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(format!("{} Relic", g.title)).size(22.0).strong());
         if g.vaulted {
             widgets::chip(ui, "Vaulted", BAD);
-        } else {
-            widgets::chip(ui, "Drops in game", GOOD);
         }
         if let Some(slug) = &g.slug {
             ui.hyperlink_to("warframe.market", market::item_url(slug));
@@ -216,7 +203,7 @@ fn details(ui: &mut egui::Ui, g: &RelicGroup, have_prices: bool) {
     });
     ui.add_space(8.0);
 
-    // One card per refinement: what you own, what a run is worth, what the relic sells for.
+    // One card per refinement: what you own and what a run is worth.
     ui.columns(4, |cols| {
         for (i, q) in Refinement::ALL.iter().enumerate() {
             let ui = &mut cols[i];
@@ -229,25 +216,16 @@ fn details(ui: &mut egui::Ui, g: &RelicGroup, have_prices: bool) {
                 .inner_margin(Margin::same(10))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(RichText::new(q.label()).strong().color(if owned { ACCENT } else { widgets::TEXT }));
-                    ui.label(RichText::new(format!("You own {}", g.owned[i])).color(MUTED));
-                    ui.add_space(4.0);
-                    ui.label(RichText::new("Run value").size(11.5).color(MUTED));
-                    ui.label(RichText::new(fmt_plat(g.ev[i])).size(17.0).strong());
-                    ui.label(RichText::new("Relic sells for").size(11.5).color(MUTED));
-                    let p = g.price[i].and_then(|p| p.value()).map(fmt_plat).unwrap_or_else(|| "–".into());
-                    ui.label(RichText::new(p).monospace());
+                    ui.label(RichText::new(format!("{} ×{}", q.label(), g.owned[i])).color(if owned { ACCENT } else { MUTED }));
+                    ui.label(RichText::new(fmt_plat(g.ev[i])).size(17.0).strong())
+                        .on_hover_text("Average platinum value of one run");
                 });
         }
     });
 
+    // Chances for the best refinement you own.
+    let best = (0..4).rev().find(|&i| g.owned[i] > 0).unwrap_or(0);
     ui.add_space(14.0);
-    ui.label(RichText::new("DROPS").size(11.5).color(MUTED).strong());
-    if !have_prices {
-        ui.label(RichText::new("Prices are still loading.").color(MUTED));
-    }
-    ui.add_space(4.0);
-
     let right = egui::Layout::right_to_left(egui::Align::Center);
     TableBuilder::new(ui)
         .id_salt("drops")
@@ -256,27 +234,21 @@ fn details(ui: &mut egui::Ui, g: &RelicGroup, have_prices: bool) {
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
         .column(Column::remainder().at_least(150.0).clip(true))
         .column(Column::exact(84.0))
-        .columns(Column::exact(78.0), 4)
-        .column(Column::exact(70.0))
-        .column(Column::exact(56.0))
-        .column(Column::exact(64.0))
+        .columns(Column::exact(70.0), 3)
         .header(ROW_H, |mut h| {
             for label in ["Item", "Rarity"] {
                 h.col(|ui| {
                     ui.label(RichText::new(label).color(MUTED).strong());
                 });
             }
-            for (i, q) in Refinement::ALL.iter().enumerate() {
-                h.col(|ui| {
-                    ui.with_layout(right, |ui| {
-                        let color = if g.owned[i] > 0 { ACCENT } else { MUTED };
-                        ui.label(RichText::new(q.label()).color(color).strong());
-                    });
-                })
-                .1
-                .on_hover_text(format!("Drop chance from a {} relic", q.label().to_lowercase()));
-            }
-            for label in ["Price", "Ducats", "You own"] {
+            h.col(|ui| {
+                ui.with_layout(right, |ui| {
+                    ui.label(RichText::new("Chance").color(MUTED).strong());
+                });
+            })
+            .1
+            .on_hover_text(format!("Drop chance from a {} relic", Refinement::ALL[best].label().to_lowercase()));
+            for label in ["Price", "Owned"] {
                 h.col(|ui| {
                     ui.with_layout(right, |ui| {
                         ui.label(RichText::new(label).color(MUTED).strong());
@@ -289,26 +261,18 @@ fn details(ui: &mut egui::Ui, g: &RelicGroup, have_prices: bool) {
                 body.row(ROW_H, |mut row| {
                     row.col(|ui| {
                         let name = if d.count > 1 { format!("{} ×{}", d.name, d.count) } else { d.name.clone() };
-                        ui.label(name).on_hover_text(&d.path);
+                        ui.label(name);
                     });
                     row.col(|ui| widgets::chip(ui, d.rarity.label(), widgets::rarity_color(d.rarity)));
-                    for i in 0..4 {
-                        row.col(|ui| {
-                            ui.with_layout(right, |ui| {
-                                let t = RichText::new(format!("{:.1}%", d.chance[i])).monospace();
-                                ui.label(if g.owned[i] > 0 { t } else { t.color(MUTED) });
-                            });
+                    row.col(|ui| {
+                        ui.with_layout(right, |ui| {
+                            ui.label(RichText::new(format!("{:.1}%", d.chance[best])).monospace());
                         });
-                    }
+                    });
                     row.col(|ui| {
                         ui.with_layout(right, |ui| {
                             let p = d.price.and_then(|p| p.value()).map(fmt_plat).unwrap_or_else(|| "–".into());
                             ui.label(RichText::new(p).monospace().color(ACCENT));
-                        });
-                    });
-                    row.col(|ui| {
-                        ui.with_layout(right, |ui| {
-                            ui.label(RichText::new(d.ducats.map(fmt_num).unwrap_or_default()).monospace());
                         });
                     });
                     row.col(|ui| {
@@ -320,10 +284,4 @@ fn details(ui: &mut egui::Ui, g: &RelicGroup, have_prices: bool) {
                 });
             }
         });
-    ui.add_space(8.0);
-    ui.label(
-        RichText::new("Chances per refinement: common 76/70/60/50%, uncommon 22/26/34/40%, rare 2/4/6/10%, split evenly between items of the same rarity. Run value is the sum of chance × price.")
-            .size(12.0)
-            .color(MUTED),
-    );
 }

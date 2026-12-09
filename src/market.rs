@@ -249,7 +249,6 @@ fn clean_old_dumps(keep: &str) {
 pub struct Order {
     pub seller: String,
     pub platinum: u64,
-    pub quantity: u64,
     pub status: String,
 }
 
@@ -273,7 +272,6 @@ pub fn live_orders(slug: &str, rank: Option<u64>, subtype: Option<&str>) -> Resu
         .map(|o| Order {
             seller: o["user"]["ingameName"].as_str().unwrap_or("?").to_owned(),
             platinum: o["platinum"].as_u64().unwrap_or(0),
-            quantity: o["quantity"].as_u64().unwrap_or(1),
             status: o["user"]["status"].as_str().unwrap_or("").to_owned(),
         })
         .collect::<Vec<_>>();

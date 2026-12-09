@@ -2,15 +2,15 @@ use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
 
 use super::Shared;
-use super::widgets::{self, ACCENT, GOOD, MUTED, ROW_H, fmt_num, fmt_plat};
-use crate::model::Model;
+use super::widgets::{self, ACCENT, MUTED, ROW_H, fmt_num, fmt_plat};
+use crate::model::{Item, Model};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Sort {
     Name,
-    Category,
     Count,
-    Value,
+    Price,
+    Total,
 }
 
 pub struct State {
@@ -40,6 +40,15 @@ impl Default for State {
     }
 }
 
+/// Prices only mean something for items you can sell.
+fn price(it: &Item) -> Option<f64> {
+    it.unit_value().filter(|_| it.row.tradable)
+}
+
+fn total(it: &Item) -> Option<f64> {
+    it.total_value().filter(|_| it.row.tradable)
+}
+
 impl State {
     fn rebuild(&mut self, model: &Model) {
         self.dirty = false;
@@ -56,9 +65,9 @@ impl State {
             let (a, b) = (&items[a], &items[b]);
             let ord = match self.sort {
                 Sort::Name => a.row.name.to_lowercase().cmp(&b.row.name.to_lowercase()),
-                Sort::Category => a.row.category.cmp(b.row.category),
                 Sort::Count => a.row.count.cmp(&b.row.count),
-                Sort::Value => a.total_value().unwrap_or(-1.0).total_cmp(&b.total_value().unwrap_or(-1.0)),
+                Sort::Price => price(a).unwrap_or(-1.0).total_cmp(&price(b).unwrap_or(-1.0)),
+                Sort::Total => total(a).unwrap_or(-1.0).total_cmp(&total(b).unwrap_or(-1.0)),
             }
             .then_with(|| a.row.name.cmp(&b.row.name));
             if self.descending { ord.reverse() } else { ord }
@@ -164,18 +173,17 @@ impl State {
             .sense(egui::Sense::click())
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
             .column(Column::remainder().at_least(220.0).clip(true))
-            .column(Column::exact(160.0))
-            .column(Column::exact(56.0))
-            .column(Column::exact(100.0))
-            .column(Column::exact(100.0))
+            .columns(Column::exact(80.0), 3)
             .header(ROW_H, |mut h| {
-                h.col(|ui| resort |= widgets::sort_header(ui, "Name", Sort::Name, &mut self.sort, &mut self.descending, false));
-                h.col(|ui| resort |= widgets::sort_header(ui, "Category", Sort::Category, &mut self.sort, &mut self.descending, false));
+                let (s, d) = (&mut self.sort, &mut self.descending);
+                h.col(|ui| resort |= widgets::sort_header(ui, "Name", Sort::Name, s, d, false));
+                h.col(|ui| resort |= widgets::sort_header(ui, "Qty", Sort::Count, s, d, true));
                 h.col(|ui| {
-                    ui.label(RichText::new("Rank").color(MUTED).strong());
-                });
-                h.col(|ui| resort |= widgets::sort_header(ui, "Quantity", Sort::Count, &mut self.sort, &mut self.descending, true));
-                h.col(|ui| resort |= widgets::sort_header(ui, "Value", Sort::Value, &mut self.sort, &mut self.descending, true));
+                    resort |= widgets::sort_header(ui, "Price", Sort::Price, s, d, true);
+                })
+                .1
+                .on_hover_text("Median sale price yesterday on warframe.market, per item. When nothing sold, the cheapest listing.");
+                h.col(|ui| resort |= widgets::sort_header(ui, "Total", Sort::Total, s, d, true));
             })
             .body(|body| {
                 body.rows(ROW_H, self.view.len(), |mut row| {
@@ -184,30 +192,18 @@ impl State {
                     row.set_selected(self.selected == Some(idx));
                     row.col(|ui| {
                         ui.label(&it.row.name);
-                        if it.row.tradable {
-                            ui.label(RichText::new("●").size(9.0).color(GOOD)).on_hover_text("Tradable");
+                        if let Some(r) = it.row.rank.filter(|&r| r > 0) {
+                            ui.label(RichText::new(format!("rank {r}")).size(12.0).color(MUTED));
                         }
                     });
-                    row.col(|ui| {
-                        ui.label(RichText::new(it.row.category).color(MUTED));
-                    });
-                    row.col(|ui| {
-                        if let Some(r) = it.row.rank {
-                            ui.label(RichText::new(r.to_string()).monospace());
-                        }
-                    });
-                    row.col(|ui| {
+                    let num = |ui: &mut egui::Ui, text: RichText| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(fmt_num(it.row.count)).monospace());
+                            ui.label(text.monospace());
                         });
-                    });
-                    row.col(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if it.row.tradable && let Some(v) = it.total_value() {
-                                ui.label(RichText::new(fmt_plat(v)).monospace().color(ACCENT));
-                            }
-                        });
-                    });
+                    };
+                    row.col(|ui| num(ui, RichText::new(fmt_num(it.row.count))));
+                    row.col(|ui| num(ui, RichText::new(price(it).map(fmt_plat).unwrap_or_default())));
+                    row.col(|ui| num(ui, RichText::new(total(it).map(fmt_plat).unwrap_or_default()).color(ACCENT)));
                     if row.response().clicked() {
                         clicked = Some(idx);
                     }

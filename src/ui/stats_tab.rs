@@ -64,16 +64,44 @@ pub fn show(ui: &mut egui::Ui, summary: &Summary, model: &Model) {
                     .filter(|i| i.row.category == "Prime parts")
                     .filter_map(|i| i.ducats.map(|d| d * i.row.count))
                     .sum();
-                let relics: u64 = model.relics.iter().map(|g| g.total_owned()).sum();
-                let complete: u64 = model.sets.iter().map(|s| s.complete).sum();
                 section(
                     ui,
                     "INVENTORY",
                     &[
                         ("Tradable items are worth", fmt_plat(tradable_value)),
                         ("Prime parts in ducats", fmt_num(ducats)),
-                        ("Relics", fmt_num(relics)),
-                        ("Complete prime sets", fmt_num(complete)),
+                    ],
+                );
+
+                let relics: u64 = model.relics.iter().map(|g| g.total_owned()).sum();
+                let relic_value: f64 = model
+                    .relics
+                    .iter()
+                    .map(|g| (0..4).map(|i| g.owned[i] as f64 * g.ev[i]).sum::<f64>())
+                    .sum();
+                section(
+                    ui,
+                    "RELICS",
+                    &[
+                        ("Relics owned", fmt_num(relics)),
+                        ("Value if you open them all", fmt_plat(relic_value)),
+                    ],
+                );
+
+                let complete: u64 = model.sets.iter().map(|s| s.complete).sum();
+                let incomplete = model.sets.iter().filter(|s| s.complete == 0).count() as u64;
+                let set_value: f64 = model
+                    .sets
+                    .iter()
+                    .filter_map(|s| s.price.and_then(|p| p.value()).map(|v| v * s.complete as f64))
+                    .sum();
+                section(
+                    ui,
+                    "PRIME SETS",
+                    &[
+                        ("Complete sets", fmt_num(complete)),
+                        ("Incomplete sets", fmt_num(incomplete)),
+                        ("Complete sets are worth", fmt_plat(set_value)),
                     ],
                 );
             });

@@ -2,7 +2,6 @@ mod inventory_tab;
 mod relics_tab;
 mod sets_tab;
 mod stats_tab;
-mod trade_tab;
 mod widgets;
 
 use std::collections::HashMap;
@@ -36,7 +35,6 @@ enum Source {
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
     Inventory,
-    Trade,
     Relics,
     Sets,
     Stats,
@@ -86,7 +84,6 @@ pub struct App {
     fetcher: Arc<Mutex<Fetcher>>,
     tab: Tab,
     inventory_tab: inventory_tab::State,
-    trade_tab: trade_tab::State,
     relics_tab: relics_tab::State,
     sets_tab: sets_tab::State,
 }
@@ -115,7 +112,6 @@ impl App {
             fetcher: Arc::default(),
             tab: Tab::Inventory,
             inventory_tab: Default::default(),
-            trade_tab: Default::default(),
             relics_tab: Default::default(),
             sets_tab: Default::default(),
         };
@@ -252,7 +248,6 @@ impl App {
         if let (Some(inv), Some(cat)) = (&self.inv, &self.catalog) {
             self.shared.model = Some(Model::new(inv, cat, self.prices.as_ref()));
             self.inventory_tab.dirty = true;
-            self.trade_tab.dirty = true;
             self.relics_tab.dirty = true;
             self.sets_tab.dirty = true;
         }
@@ -266,7 +261,6 @@ impl App {
             ui.add_space(16.0);
             for (tab, label) in [
                 (Tab::Inventory, "Inventory"),
-                (Tab::Trade, "Trade"),
                 (Tab::Relics, "Relics"),
                 (Tab::Sets, "Prime sets"),
                 (Tab::Stats, "Stats"),
@@ -371,20 +365,15 @@ impl eframe::App for App {
         ctx.input(|i| {
             refresh = i.key_pressed(egui::Key::F5);
             if i.modifiers.command {
-                if i.key_pressed(egui::Key::Num1) {
-                    self.tab = Tab::Inventory;
-                }
-                if i.key_pressed(egui::Key::Num2) {
-                    self.tab = Tab::Trade;
-                }
-                if i.key_pressed(egui::Key::Num3) {
-                    self.tab = Tab::Relics;
-                }
-                if i.key_pressed(egui::Key::Num4) {
-                    self.tab = Tab::Sets;
-                }
-                if i.key_pressed(egui::Key::Num5) {
-                    self.tab = Tab::Stats;
+                for (key, tab) in [
+                    (egui::Key::Num1, Tab::Inventory),
+                    (egui::Key::Num2, Tab::Relics),
+                    (egui::Key::Num3, Tab::Sets),
+                    (egui::Key::Num4, Tab::Stats),
+                ] {
+                    if i.key_pressed(key) {
+                        self.tab = tab;
+                    }
                 }
             }
         });
@@ -403,7 +392,6 @@ impl eframe::App for App {
 
         match self.tab {
             Tab::Inventory => self.inventory_tab.show(ui, &mut self.shared),
-            Tab::Trade => self.trade_tab.show(ui, &mut self.shared),
             Tab::Relics => self.relics_tab.show(ui, &mut self.shared),
             Tab::Sets => self.sets_tab.show(ui, &mut self.shared),
             Tab::Stats => {

@@ -2,13 +2,12 @@
 
 A desktop viewer for your whole Warframe inventory, written in Rust with egui. It reads the session of the running game, downloads the inventory from Warframe's servers, and prices your tradable items and relics with warframe.market data.
 
-It has five tabs:
+It has four tabs:
 
-- **Inventory** lists every item, with a category sidebar and a detail panel for the selected item.
-- **Trade** lists tradable items only, with price, cheapest listing, sales per day, ducats and the value of each stack. The total at the top adds up what is shown.
-- **Relics** lists your relics grouped across refinements. For the selected relic it shows each drop with its rarity, its chance from every refinement, its price and how many you own, plus the average platinum value of one run.
-- **Prime sets** lists every prime set you hold at least one part of, complete or not. For the selected set it shows each part with how many one set needs, how many you own, its price, its ducats and the relics that drop it, plus the set price and what the missing parts cost.
-- **Stats** shows your platinum, credits, endo, aya, mastery rank and trades left today, and totals for the inventory.
+- **Inventory** lists every item with its quantity, price and stack value, and a category sidebar. "Only tradable items" hides the rest. The detail panel shows the price, the three cheapest sellers online now, a link to warframe.market and a button that copies a WTS message.
+- **Relics** lists your relics grouped across refinements. For the selected relic it shows the run value of each refinement, then each drop with its rarity, its chance from the best refinement you own, its price and how many you own.
+- **Prime sets** lists every prime set you hold at least one part of, complete or not. For the selected set it shows the set price, what the missing parts cost, and each part with how many you own out of how many the set needs, its price and the relics that drop it.
+- **Stats** shows your platinum, credits, endo, aya, mastery rank and trades left today, plus totals for tradable items, relics and prime sets.
 
 ## How it reads the inventory
 
@@ -45,7 +44,7 @@ That chance is split evenly between the rewards of the same rarity, so one commo
 
 ### Tradability
 
-The "Tradable only" filter uses these rules:
+The "Only tradable items" filter uses these rules:
 
 - Blueprints, mods and weapons use the `tradable` flag from the export.
 - Relics, arcanes, prime parts and Ayatan sculptures are always tradable.

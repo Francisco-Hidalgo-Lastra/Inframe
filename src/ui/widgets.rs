@@ -91,20 +91,6 @@ pub fn primary_button(label: &str) -> egui::Button<'static> {
         .min_size(egui::vec2(0.0, 30.0))
 }
 
-pub fn stat(ui: &mut egui::Ui, label: &str, value: &str) {
-    egui::Frame::new()
-        .fill(RAISED)
-        .corner_radius(6.0)
-        .inner_margin(Margin::symmetric(10, 4))
-        .show(ui, |ui| {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.label(RichText::new(label).size(11.5).color(MUTED));
-                ui.label(RichText::new(value).size(16.0).strong().monospace());
-            });
-        });
-}
-
 pub fn chip(ui: &mut egui::Ui, text: &str, color: Color32) {
     egui::Frame::new()
         .fill(color.linear_multiply(0.18))
@@ -218,121 +204,58 @@ fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(2.0);
 }
 
-fn kv(ui: &mut egui::Ui, key: &str, value: impl Into<RichText>) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(key).color(MUTED));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(value.into());
-        });
-    });
-}
-
-/// Right-hand panel with everything known about one item.
+/// Right-hand panel for one item: price, online sellers, market link.
 pub fn item_details(ui: &mut egui::Ui, item: &Item, shared: &mut Shared) {
     let row = &item.row;
     ui.label(RichText::new(&row.name).size(18.0).strong());
-    ui.horizontal_wrapped(|ui| {
-        chip(ui, row.category, MUTED);
-        if row.tradable {
-            chip(ui, "Tradable", GOOD);
+    if row.tradable {
+        let price = match item.unit_value() {
+            Some(v) => RichText::new(fmt_plat(v)).size(16.0).strong().color(ACCENT),
+            None if shared.prices_loading => RichText::new("Loading price…").color(MUTED),
+            None => RichText::new("No price").color(MUTED),
+        };
+        ui.label(price);
+    } else {
+        ui.label(RichText::new("Not tradable").color(MUTED));
+    }
+
+    let Some(key) = item.market.clone().filter(|_| row.tradable) else { return };
+    section(ui, "Online sellers now");
+    match shared.want_orders(&key) {
+        None | Some(Live::Loading) => {
+            ui.spinner();
         }
-        if let Some(r) = row.rank {
-            chip(ui, &format!("Rank {r}"), ACCENT);
+        Some(Live::Failed(e)) => {
+            ui.label(RichText::new(e).color(BAD));
+        }
+        Some(Live::Done(orders)) if orders.is_empty() => {
+            ui.label(RichText::new("Nobody online is selling this.").color(MUTED));
+        }
+        Some(Live::Done(orders)) => {
+            egui::Grid::new("orders")
+                .num_columns(2)
+                .spacing([12.0, 4.0])
+                .show(ui, |ui| {
+                    for o in orders.iter().take(3) {
+                        ui.label(RichText::new(fmt_plat(o.platinum as f64)).strong().color(ACCENT));
+                        let who = RichText::new(&o.seller);
+                        let who = if o.status == "ingame" { who } else { who.color(MUTED) };
+                        ui.label(who).on_hover_text(&o.status);
+                        ui.end_row();
+                    }
+                });
+        }
+    }
+    ui.add_space(8.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.hyperlink_to("warframe.market", market::item_url(&key.slug));
+        let price = item.unit_value().map(|v| format!(" {}", fmt_plat(v.round()))).unwrap_or_default();
+        let rank = row.rank.filter(|&r| r > 0).map(|r| format!(" rank {r}")).unwrap_or_default();
+        let msg = format!("WTS [{}]{rank}{price}", row.name);
+        if ui.button("Copy WTS message").on_hover_text(&msg).clicked() {
+            ui.ctx().copy_text(msg);
         }
     });
-
-    section(ui, "You own");
-    kv(ui, "Quantity", RichText::new(fmt_num(row.count)).strong());
-    if let Some(d) = item.ducats {
-        kv(ui, "Ducats each", fmt_num(d));
-    }
-
-    if row.tradable {
-        section(ui, "Market, yesterday");
-        match item.price {
-            Some(p) => {
-                if let Some(v) = p.sold_median {
-                    kv(ui, "Sold for (median)", RichText::new(fmt_plat(v)).strong().color(ACCENT));
-                    kv(ui, "Trades", fmt_num(p.sold_volume));
-                }
-                if let Some(v) = p.sell_min {
-                    kv(ui, "Cheapest listing", fmt_plat(v));
-                }
-                if let Some(v) = item.total_value() {
-                    kv(ui, "Your stack is worth", RichText::new(fmt_plat(v)).strong());
-                }
-            }
-            None if shared.prices_loading => {
-                ui.label(RichText::new("Loading prices…").color(MUTED));
-            }
-            None => {
-                ui.label(RichText::new("No price data for this item.").color(MUTED));
-            }
-        }
-    }
-
-    if let Some(key) = item.market.clone() {
-        section(ui, "Online sellers now");
-        match shared.want_orders(&key) {
-            None | Some(Live::Loading) => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(RichText::new("Asking warframe.market").color(MUTED));
-                });
-            }
-            Some(Live::Failed(e)) => {
-                ui.label(RichText::new(e).color(BAD));
-            }
-            Some(Live::Done(orders)) if orders.is_empty() => {
-                ui.label(RichText::new("Nobody online is selling this.").color(MUTED));
-            }
-            Some(Live::Done(orders)) => {
-                egui::Grid::new("orders")
-                    .num_columns(3)
-                    .spacing([12.0, 4.0])
-                    .striped(true)
-                    .show(ui, |ui| {
-                        for o in orders.iter().take(5) {
-                            ui.label(RichText::new(fmt_plat(o.platinum as f64)).strong().color(ACCENT));
-                            ui.label(format!("×{}", o.quantity));
-                            let who = RichText::new(&o.seller);
-                            let who = if o.status == "ingame" { who } else { who.color(MUTED) };
-                            ui.label(who).on_hover_text(&o.status);
-                            ui.end_row();
-                        }
-                    });
-            }
-        }
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.hyperlink_to("Open on warframe.market", market::item_url(&key.slug));
-            if row.tradable {
-                let price = item.unit_value().map(|v| format!(" {}", fmt_plat(v.round()))).unwrap_or_default();
-                let rank = row.rank.filter(|&r| r > 0).map(|r| format!(" rank {r}")).unwrap_or_default();
-                let msg = format!("WTS [{}]{rank}{price}", row.name);
-                if ui.button("Copy WTS message").on_hover_text(&msg).clicked() {
-                    ui.ctx().copy_text(msg);
-                }
-            }
-        });
-    }
-
-    if let Some(from) = shared
-        .model
-        .as_ref()
-        .and_then(|m| m.drops_from.get(&row.path))
-        .filter(|l| !l.is_empty())
-    {
-        section(ui, "Drops from");
-        ui.horizontal_wrapped(|ui| {
-            for (title, rarity) in from {
-                chip(ui, title, rarity_color(*rarity));
-            }
-        });
-    }
-
-    section(ui, "Game path");
-    ui.add(egui::Label::new(RichText::new(&row.path).size(11.5).color(MUTED).monospace()).wrap());
 }
 
 pub fn rarity_color(r: crate::catalog::Rarity) -> Color32 {

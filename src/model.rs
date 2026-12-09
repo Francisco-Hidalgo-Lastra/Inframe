@@ -33,14 +33,12 @@ impl Item {
 }
 
 pub struct Drop {
-    pub path: String,
     pub name: String,
     pub rarity: Rarity,
     pub count: u64,
     /// Chance in percent for each refinement, in `Refinement::ALL` order.
     pub chance: [f64; 4],
     pub price: Option<Price>,
-    pub ducats: Option<u64>,
     pub owned: u64,
 }
 
@@ -55,8 +53,6 @@ pub struct RelicGroup {
     pub ev: [f64; 4],
     pub drops: Vec<Drop>,
     pub slug: Option<String>,
-    /// Market price of the relic itself, per refinement.
-    pub price: [Option<Price>; 4],
 }
 
 impl RelicGroup {
@@ -83,7 +79,6 @@ pub struct SetPart {
     /// Of `owned`, the copies already built into a component.
     pub built: u64,
     pub price: Option<Price>,
-    pub ducats: Option<u64>,
 }
 
 impl SetPart {
@@ -99,8 +94,6 @@ pub struct PrimeSet {
     pub parts: Vec<SetPart>,
     /// Full sets the parts make.
     pub complete: u64,
-    /// Copies of the finished item.
-    pub finished: u64,
     pub price: Option<Price>,
     pub slug: Option<String>,
     pub vaulted: bool,
@@ -131,14 +124,6 @@ impl PrimeSet {
                     p.price.and_then(|x| x.value()).map(|v| v * short as f64)
                 }
             })
-            .sum()
-    }
-
-    /// Sum of the part prices for one set, when all are priced.
-    pub fn parts_value(&self) -> Option<f64> {
-        self.parts
-            .iter()
-            .map(|p| p.price.and_then(|x| x.value()).map(|v| v * p.needed as f64))
             .sum()
     }
 }
@@ -198,9 +183,6 @@ impl Model {
                     ev: [0.0; 4],
                     drops: drops(cat, prices, &info.manifest, &owned),
                     slug: mitem.map(|m| m.slug.clone()),
-                    price: Refinement::ALL.map(|q| {
-                        prices.and_then(|p| p.price(&info.base, None, Some(q.subtype())))
-                    }),
                 }
             });
             let idx = Refinement::ALL
@@ -272,9 +254,7 @@ fn drops(
                 count: d.count,
                 chance,
                 price: prices.and_then(|p| p.price(&d.path, None, None)),
-                ducats: cat.ducats(&d.path),
                 owned: owned.get(d.path.as_str()).copied().unwrap_or(0),
-                path: d.path.clone(),
             }
         })
         .collect();
@@ -297,7 +277,6 @@ fn prime_sets(
             owned: count(&def.blueprint),
             built: 0,
             price: prices.and_then(|p| p.price(&def.blueprint, None, None)),
-            ducats: cat.ducats(&def.blueprint),
         }];
         for d in &def.parts {
             let built = d.built.as_deref().map(count).unwrap_or(0);
@@ -308,7 +287,6 @@ fn prime_sets(
                 owned: count(&d.path) + built,
                 built,
                 price: prices.and_then(|p| p.price(&d.path, None, None)),
-                ducats: cat.ducats(&d.path),
             });
         }
         if parts.iter().all(|p| p.owned == 0) {
@@ -321,7 +299,6 @@ fn prime_sets(
             kind: def.kind,
             parts,
             complete,
-            finished: count(&def.result),
             price: prices.and_then(|p| p.price(&def.result, None, None)),
             slug: mitem.map(|m| m.slug.clone()),
             vaulted: mitem.is_some_and(|m| m.vaulted),
