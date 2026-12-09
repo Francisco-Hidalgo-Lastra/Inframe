@@ -1,0 +1,33 @@
+mod api;
+mod catalog;
+mod inventory;
+mod memory;
+mod ui;
+
+fn main() -> eframe::Result {
+    // `inframe --dump <file>` fetches the inventory without opening a window.
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--dump") {
+        let out = args.get(2).cloned().unwrap_or_else(|| "inventory.json".into());
+        match api::Fetcher::default().fetch() {
+            Ok(json) => {
+                std::fs::write(&out, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+                println!("wrote {out}");
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("error: {e:#}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_title("Inframe")
+            .with_app_id("inframe")
+            .with_inner_size([1100.0, 720.0]),
+        ..Default::default()
+    };
+    eframe::run_native("Inframe", options, Box::new(|cc| Ok(Box::new(ui::App::new(cc)))))
+}
