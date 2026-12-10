@@ -89,15 +89,17 @@ impl State {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, shared: &mut Shared) {
-        let Some(model) = shared.model.as_ref() else { return };
+        let Some(model) = shared.model.as_ref() else {
+            return;
+        };
         if self.dirty {
             self.rebuild(model);
         }
 
         egui::Panel::left("relic-list")
             .resizable(true)
-            .default_size(420.0)
-            .size_range(360.0..=700.0)
+            .default_size(430.0)
+            .size_range(355.0..=(ui.available_width() - 430.0).max(355.0))
             .frame(widgets::side_frame())
             .show(ui, |ui| self.list(ui, model));
 
@@ -117,7 +119,13 @@ impl State {
     }
 
     fn list(&mut self, ui: &mut egui::Ui, model: &Model) {
-        if widgets::search_box(ui, &mut self.search, "Relic or part name  (Ctrl+F)", ui.available_width() - 40.0) {
+        widgets::heading(ui, "Owned relics");
+        if widgets::search_box(
+            ui,
+            &mut self.search,
+            "Search relics or drops",
+            ui.available_width(),
+        ) {
             self.dirty = true;
         }
         ui.horizontal(|ui| {
@@ -129,13 +137,17 @@ impl State {
                 .show_ui(ui, |ui| {
                     self.dirty |= ui.selectable_value(&mut self.era, None, "All eras").changed();
                     for e in eras {
-                        self.dirty |= ui.selectable_value(&mut self.era, Some(e.to_owned()), e).changed();
+                        self.dirty |= ui
+                            .selectable_value(&mut self.era, Some(e.to_owned()), e)
+                            .changed();
                     }
                 });
             self.dirty |= ui.checkbox(&mut self.hide_vaulted, "Hide vaulted").changed();
         });
         ui.add_space(4.0);
 
+        // Let the whole row, including its text, open the detail panel.
+        ui.style_mut().interaction.selectable_labels = false;
         let mut resort = false;
         let mut clicked = None;
         TableBuilder::new(ui)
@@ -143,9 +155,9 @@ impl State {
             .striped(true)
             .sense(egui::Sense::click())
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::remainder().at_least(130.0).clip(true))
-            .column(Column::exact(140.0))
-            .columns(Column::exact(64.0), 2)
+            .column(Column::remainder().at_least(80.0).clip(true))
+            .column(Column::exact(53.0))
+            .columns(Column::exact(48.0), 2)
             .header(ROW_H, |mut h| {
                 let (s, d) = (&mut self.sort, &mut self.descending);
                 h.col(|ui| resort |= widgets::sort_header(ui, "Relic", Sort::Name, s, d, false));
@@ -173,18 +185,25 @@ impl State {
                         }
                     });
                     row.col(|ui| {
-                        let parts: Vec<String> = Refinement::ALL
+                        let refinements = Refinement::ALL
                             .iter()
                             .zip(g.owned)
                             .filter(|(_, n)| *n > 0)
-                            .map(|(q, n)| format!("{n} {}", &q.label()[..3]))
-                            .collect();
-                        ui.label(RichText::new(parts.join(" · ")).monospace())
-                            .on_hover_text("Copies per refinement: intact, exceptional, flawless, radiant");
+                            .map(|(q, n)| format!("{n} {}", q.label()))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(fmt_num(g.total_owned())).monospace())
+                                .on_hover_text(refinements);
+                        });
                     });
                     row.col(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(fmt_plat(g.best_owned_ev())).monospace().color(ACCENT));
+                            ui.label(
+                                RichText::new(fmt_plat(g.best_owned_ev()))
+                                    .monospace()
+                                    .color(ACCENT),
+                            );
                         });
                     });
                     row.col(|ui| {
@@ -208,8 +227,9 @@ impl State {
 }
 
 fn details(ui: &mut egui::Ui, g: &RelicGroup) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("{} Relic", g.title)).size(22.0).strong());
+    widgets::eyebrow(ui, "Relic details");
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(format!("{} Relic", g.title)).font(widgets::display_font(29.0)));
         if g.vaulted {
             widgets::chip(ui, "Vaulted", BAD);
         }
@@ -223,11 +243,16 @@ fn details(ui: &mut egui::Ui, g: &RelicGroup) {
     ui.add_space(8.0);
 
     // One card per refinement: what you own and what a run is worth.
+    widgets::eyebrow(ui, "Expected value per refinement");
     ui.columns(4, |cols| {
         for (i, q) in Refinement::ALL.iter().enumerate() {
             let ui = &mut cols[i];
             let owned = g.owned[i] > 0;
-            let stroke = if owned { egui::Stroke::new(1.5, ACCENT) } else { egui::Stroke::NONE };
+            let stroke = if owned {
+                egui::Stroke::new(1.5, ACCENT)
+            } else {
+                egui::Stroke::new(1.0, widgets::LINE)
+            };
             egui::Frame::new()
                 .fill(RAISED)
                 .stroke(stroke)
@@ -235,8 +260,17 @@ fn details(ui: &mut egui::Ui, g: &RelicGroup) {
                 .inner_margin(Margin::same(10))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(RichText::new(format!("{} ×{}", q.label(), g.owned[i])).color(if owned { ACCENT } else { MUTED }));
-                    ui.label(RichText::new(fmt_plat(g.ev[i])).size(17.0).strong())
+                    ui.label(RichText::new(q.label()).size(13.5).color(if owned {
+                        ACCENT
+                    } else {
+                        MUTED
+                    }));
+                    ui.label(
+                        RichText::new(format!("{} owned", g.owned[i]))
+                            .size(12.0)
+                            .color(MUTED),
+                    );
+                    ui.label(RichText::new(fmt_plat(g.ev[i])).font(widgets::display_font(23.0)))
                         .on_hover_text("Average platinum value of one run");
                 });
         }
@@ -245,15 +279,16 @@ fn details(ui: &mut egui::Ui, g: &RelicGroup) {
     // Chances for the best refinement you own.
     let best = (0..4).rev().find(|&i| g.owned[i] > 0).unwrap_or(0);
     ui.add_space(14.0);
+    widgets::heading(ui, "Reward pool");
     let right = egui::Layout::right_to_left(egui::Align::Center);
     TableBuilder::new(ui)
         .id_salt("drops")
         .striped(true)
         .vscroll(false)
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-        .column(Column::remainder().at_least(150.0).clip(true))
-        .column(Column::exact(84.0))
-        .columns(Column::exact(70.0), 3)
+        .column(Column::remainder().at_least(80.0).clip(true))
+        .column(Column::exact(75.0))
+        .columns(Column::exact(52.0), 3)
         .header(ROW_H, |mut h| {
             for label in ["Item", "Rarity"] {
                 h.col(|ui| {
@@ -266,7 +301,10 @@ fn details(ui: &mut egui::Ui, g: &RelicGroup) {
                 });
             })
             .1
-            .on_hover_text(format!("Drop chance from a {} relic", Refinement::ALL[best].label().to_lowercase()));
+            .on_hover_text(format!(
+                "Drop chance from a {} relic",
+                Refinement::ALL[best].label().to_lowercase()
+            ));
             for label in ["Price", "Owned"] {
                 h.col(|ui| {
                     ui.with_layout(right, |ui| {
@@ -279,7 +317,11 @@ fn details(ui: &mut egui::Ui, g: &RelicGroup) {
             for d in &g.drops {
                 body.row(ROW_H, |mut row| {
                     row.col(|ui| {
-                        let name = if d.count > 1 { format!("{} ×{}", d.name, d.count) } else { d.name.clone() };
+                        let name = if d.count > 1 {
+                            format!("{} ×{}", d.name, d.count)
+                        } else {
+                            d.name.clone()
+                        };
                         ui.label(name);
                     });
                     row.col(|ui| widgets::chip(ui, d.rarity.label(), widgets::rarity_color(d.rarity)));
@@ -290,13 +332,21 @@ fn details(ui: &mut egui::Ui, g: &RelicGroup) {
                     });
                     row.col(|ui| {
                         ui.with_layout(right, |ui| {
-                            let p = d.price.and_then(|p| p.value()).map(fmt_plat).unwrap_or_else(|| "–".into());
+                            let p = d
+                                .price
+                                .and_then(|p| p.value())
+                                .map(fmt_plat)
+                                .unwrap_or_else(|| "–".into());
                             ui.label(RichText::new(p).monospace().color(ACCENT));
                         });
                     });
                     row.col(|ui| {
                         ui.with_layout(right, |ui| {
-                            let c = if d.owned > 0 { widgets::TEXT } else { Color32::from_gray(90) };
+                            let c = if d.owned > 0 {
+                                widgets::TEXT
+                            } else {
+                                Color32::from_gray(90)
+                            };
                             ui.label(RichText::new(fmt_num(d.owned)).monospace().color(c));
                         });
                     });

@@ -77,7 +77,7 @@ pub fn show(
     let mut dismissed = false;
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        ui.label(RichText::new("RELIC REWARDS").size(11.5).color(MUTED).strong());
+        widgets::heading(ui, "Relic rewards");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.small_button("Dismiss").clicked() {
                 dismissed = true;
@@ -113,6 +113,11 @@ pub fn show(
         .max_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(i, _)| i);
 
+    let columns = choices.len().clamp(1, 4);
+    let card_width = ((ui.available_width() + ui.spacing().item_spacing.x) / columns as f32
+        - ui.spacing().item_spacing.x
+        - 27.0)
+        .min(365.0);
     ui.horizontal_wrapped(|ui| {
         for (i, c) in choices.iter().enumerate() {
             let is_best = Some(i) == best;
@@ -122,19 +127,18 @@ pub fn show(
                 .corner_radius(6.0)
                 .inner_margin(egui::Margin::symmetric(12, 8))
                 .show(ui, |ui| {
-                    ui.set_width(230.0);
+                    ui.set_width(card_width);
                     ui.vertical(|ui| {
                         let name = if c.count > 1 {
                             format!("{} × {}", c.count, c.name)
                         } else {
                             c.name.clone()
                         };
-                        ui.label(RichText::new(name).strong());
+                        ui.label(RichText::new(name).font(widgets::display_font(19.0)));
                         ui.horizontal(|ui| {
                             let plat = match c.plat {
                                 Some(p) => RichText::new(widgets::fmt_plat(p))
-                                    .size(18.0)
-                                    .strong()
+                                    .font(widgets::display_font(23.0))
                                     .color(ACCENT),
                                 None => RichText::new("No price").color(MUTED),
                             };
@@ -143,7 +147,7 @@ pub fn show(
                                 ui.label(RichText::new(format!("{d} ducats")).color(MUTED));
                             }
                             if is_best {
-                                widgets::chip(ui, "Best", ACCENT);
+                                widgets::chip(ui, "Best value", ACCENT);
                             }
                         });
                         ui.label(RichText::new(format!("You own {}", c.owned)).color(MUTED));

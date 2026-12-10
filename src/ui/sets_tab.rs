@@ -1,8 +1,8 @@
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
 
-use super::{Live, Shared};
 use super::widgets::{self, ACCENT, BAD, GOOD, MUTED, ROW_H, fmt_num, fmt_plat};
+use super::{Live, Shared};
 use crate::market;
 use crate::market::Order;
 use crate::model::{MarketKey, Model, PrimeSet};
@@ -25,7 +25,7 @@ enum Status {
 impl Status {
     fn label(self) -> &'static str {
         match self {
-            Self::All => "Complete and incomplete",
+            Self::All => "All statuses",
             Self::Complete => "Complete only",
             Self::Incomplete => "Incomplete only",
         }
@@ -162,7 +162,9 @@ impl State {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, shared: &mut Shared) {
-        let Some(model) = shared.model.as_ref() else { return };
+        let Some(model) = shared.model.as_ref() else {
+            return;
+        };
         if self.dirty {
             self.rebuild(model);
         }
@@ -170,17 +172,23 @@ impl State {
             .selected
             .and_then(|i| model.sets.get(i))
             .and_then(|s| s.slug.clone())
-            .map(|slug| MarketKey { slug, rank: None, subtype: None });
+            .map(|slug| MarketKey {
+                slug,
+                rank: None,
+                subtype: None,
+            });
         if let Some(k) = &key {
             shared.request_orders(k);
         }
-        let Some(model) = shared.model.as_ref() else { return };
+        let Some(model) = shared.model.as_ref() else {
+            return;
+        };
         let live = key.as_ref().and_then(|k| shared.orders(k));
 
         egui::Panel::left("set-list")
             .resizable(true)
             .default_size(460.0)
-            .size_range(380.0..=760.0)
+            .size_range(370.0..=(ui.available_width() - 430.0).max(370.0))
             .frame(widgets::side_frame())
             .show(ui, |ui| self.list(ui, model));
 
@@ -188,8 +196,7 @@ impl State {
             .frame(widgets::central_frame())
             .show(ui, |ui| match self.selected.and_then(|i| model.sets.get(i)) {
                 Some(s) => {
-                    egui::ScrollArea::vertical()
-                        .show(ui, |ui| details(ui, s, model, live));
+                    egui::ScrollArea::vertical().show(ui, |ui| details(ui, s, model, live));
                 }
                 None => {
                     ui.add_space(60.0);
@@ -215,8 +222,14 @@ impl State {
                 ui.ctx().copy_text(message.clone());
                 self.wts_copied = Some(message);
             }
-            ui.add(egui::DragValue::new(&mut self.markup).range(0.1..=10.0).speed(0.01).prefix("×").max_decimals(2))
-                .on_hover_text("Markup on set prices in the WTS message. Prices round to the nearest 5p.");
+            ui.add(
+                egui::DragValue::new(&mut self.markup)
+                    .range(0.1..=10.0)
+                    .speed(0.01)
+                    .prefix("×")
+                    .max_decimals(2),
+            )
+            .on_hover_text("Markup on set prices in the WTS message. Prices round to the nearest 5p.");
             egui::ComboBox::from_id_salt("wts-prefix")
                 .selected_text(self.prefix)
                 .width(60.0)
@@ -229,16 +242,19 @@ impl State {
                 .on_hover_text("First word of the message");
         });
         if let Some(m) = &self.wts_copied {
-            ui.add(egui::Label::new(RichText::new(format!("Copied: {m}")).size(12.0).color(MUTED)).wrap());
+            ui.add(
+                egui::Label::new(RichText::new(format!("Copied: {m}")).size(12.0).color(MUTED)).wrap(),
+            );
         }
         ui.add_space(4.0);
     }
 
     fn list(&mut self, ui: &mut egui::Ui, model: &Model) {
-        if widgets::search_box(ui, &mut self.search, "Set or part name  (Ctrl+F)", ui.available_width() - 40.0) {
+        widgets::heading(ui, "Set collection");
+        if widgets::search_box(ui, &mut self.search, "Search sets or parts", ui.available_width()) {
             self.dirty = true;
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("set-status")
                 .selected_text(self.status.label())
                 .show_ui(ui, |ui| {
@@ -262,6 +278,8 @@ impl State {
         self.wts_button(ui, model);
         ui.add_space(4.0);
 
+        // Let the whole row, including its text, open the detail panel.
+        ui.style_mut().interaction.selectable_labels = false;
         let mut resort = false;
         let mut clicked = None;
         let right = egui::Layout::right_to_left(egui::Align::Center);
@@ -309,7 +327,11 @@ impl State {
                     row.col(|ui| {
                         ui.with_layout(right, |ui| {
                             let t = RichText::new(fmt_num(s.complete)).monospace();
-                            ui.label(if s.complete > 0 { t.color(GOOD) } else { t.color(MUTED) });
+                            ui.label(if s.complete > 0 {
+                                t.color(GOOD)
+                            } else {
+                                t.color(MUTED)
+                            });
                         });
                     });
                     row.col(|ui| {
@@ -333,8 +355,9 @@ impl State {
 }
 
 fn details(ui: &mut egui::Ui, s: &PrimeSet, model: &Model, live: Option<&Live>) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("{} Set", s.name)).size(22.0).strong());
+    widgets::eyebrow(ui, s.kind);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(format!("{} Set", s.name)).font(widgets::display_font(29.0)));
         if s.complete > 0 {
             widgets::chip(ui, &format!("{} complete", s.complete), GOOD);
         }
@@ -345,25 +368,39 @@ fn details(ui: &mut egui::Ui, s: &PrimeSet, model: &Model, live: Option<&Live>) 
             ui.hyperlink_to("warframe.market", market::item_url(slug));
         }
     });
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Set sells for").color(MUTED));
-        ui.label(RichText::new(price_text(s.price.and_then(|p| p.value()))).strong().color(ACCENT));
-        ui.add_space(16.0);
-        let label = if s.complete > 0 { "Parts for one more cost" } else { "Missing parts cost" };
-        ui.label(RichText::new(label).color(MUTED));
-        ui.label(RichText::new(price_text(s.missing_cost())).strong());
-    });
+    widgets::metrics(
+        ui,
+        &[
+            ("Set price", price_text(s.price.and_then(|p| p.value())), ACCENT),
+            (
+                if s.complete > 0 {
+                    "Next copy cost"
+                } else {
+                    "Missing part cost"
+                },
+                price_text(s.missing_cost()),
+                widgets::TEXT,
+            ),
+            (
+                "Next set progress",
+                format!("{} / {}", s.parts_held(), s.parts_needed()),
+                GOOD,
+            ),
+        ],
+    );
     ui.add_space(10.0);
 
+    widgets::heading(ui, "Set components");
+    let part_width = (ui.available_width() * 0.37).clamp(107.0, 275.0);
     let right = egui::Layout::right_to_left(egui::Align::Center);
     TableBuilder::new(ui)
         .id_salt("set-parts")
         .striped(true)
         .vscroll(false)
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-        .column(Column::exact(260.0).clip(true))
-        .columns(Column::exact(70.0), 2)
-        .column(Column::remainder().at_least(160.0).clip(true))
+        .column(Column::exact(part_width).clip(true))
+        .columns(Column::exact(55.0), 2)
+        .column(Column::remainder().at_least(80.0).clip(true))
         .header(ROW_H, |mut h| {
             h.col(|ui| {
                 ui.label(RichText::new("Part").color(MUTED).strong());
@@ -392,7 +429,10 @@ fn details(ui: &mut egui::Ui, s: &PrimeSet, model: &Model, live: Option<&Live>) 
                             let text = format!("{}/{}", p.owned, p.needed);
                             let r = ui.label(RichText::new(text).monospace().color(color));
                             if p.built > 0 {
-                                r.on_hover_text(format!("Plus {} built, which you can't trade", p.built));
+                                r.on_hover_text(format!(
+                                    "Plus {} built, which you can't trade",
+                                    p.built
+                                ));
                             }
                         });
                     });
@@ -418,7 +458,8 @@ fn details(ui: &mut egui::Ui, s: &PrimeSet, model: &Model, live: Option<&Live>) 
                         if relics.len() > 3 {
                             text.push_str(&format!(" +{}", relics.len() - 3));
                         }
-                        ui.label(RichText::new(text).color(MUTED)).on_hover_text(all.join("\n"));
+                        ui.label(RichText::new(text).color(MUTED))
+                            .on_hover_text(all.join("\n"));
                     });
                 });
             }
@@ -428,7 +469,7 @@ fn details(ui: &mut egui::Ui, s: &PrimeSet, model: &Model, live: Option<&Live>) 
         return;
     }
     ui.add_space(16.0);
-    ui.label(RichText::new("Set orders from players online now").color(MUTED).strong());
+    widgets::heading(ui, "Live market orders");
     ui.add_space(4.0);
     match live {
         None | Some(Live::Loading) => {
@@ -438,10 +479,21 @@ fn details(ui: &mut egui::Ui, s: &PrimeSet, model: &Model, live: Option<&Live>) 
             ui.label(RichText::new(e).color(BAD));
         }
         Some(Live::Done(orders)) => {
-            ui.horizontal_top(|ui| {
-                order_list(ui, "set-sell", "Sell", &orders.sell, "Nobody online is selling this set.");
-                ui.add_space(32.0);
-                order_list(ui, "set-buy", "Buy", &orders.buy, "Nobody online is buying this set.");
+            ui.columns(2, |cols| {
+                order_list(
+                    &mut cols[0],
+                    "set-sell",
+                    "Sell orders",
+                    &orders.sell,
+                    "Nobody online is selling this set.",
+                );
+                order_list(
+                    &mut cols[1],
+                    "set-buy",
+                    "Buy orders",
+                    &orders.buy,
+                    "Nobody online is buying this set.",
+                );
             });
         }
     }
@@ -450,7 +502,7 @@ fn details(ui: &mut egui::Ui, s: &PrimeSet, model: &Model, live: Option<&Live>) 
 /// Up to five orders as price, quantity and player name.
 fn order_list(ui: &mut egui::Ui, id: &str, title: &str, orders: &[Order], empty: &str) {
     ui.vertical(|ui| {
-        ui.label(RichText::new(title).strong());
+        widgets::eyebrow(ui, title);
         if orders.is_empty() {
             ui.label(RichText::new(empty).color(MUTED));
             return;
@@ -461,11 +513,20 @@ fn order_list(ui: &mut egui::Ui, id: &str, title: &str, orders: &[Order], empty:
             .striped(true)
             .show(ui, |ui| {
                 for o in orders.iter().take(5) {
-                    ui.label(RichText::new(fmt_plat(o.platinum as f64)).monospace().strong().color(ACCENT));
+                    ui.label(
+                        RichText::new(fmt_plat(o.platinum as f64))
+                            .monospace()
+                            .strong()
+                            .color(ACCENT),
+                    );
                     ui.label(RichText::new(format!("×{}", o.quantity)).monospace().color(MUTED))
                         .on_hover_text("Quantity");
                     let who = RichText::new(&o.user);
-                    let who = if o.status == "ingame" { who } else { who.color(MUTED) };
+                    let who = if o.status == "ingame" {
+                        who
+                    } else {
+                        who.color(MUTED)
+                    };
                     ui.label(who).on_hover_text(&o.status);
                     ui.end_row();
                 }
@@ -491,20 +552,35 @@ mod tests {
 
     fn mesa_only() -> PrimeSet {
         let mut mesa = set("Mesa Prime", "Warframes", 1);
-        mesa.price = Some(market::Price { sold_median: Some(120.0), ..Default::default() });
+        mesa.price = Some(market::Price {
+            sold_median: Some(120.0),
+            ..Default::default()
+        });
         mesa
     }
 
     #[test]
     fn wts_order_prices_and_limit() {
         let mut braton = set("Braton Prime", "Primary", 1);
-        braton.price = Some(market::Price { sold_median: Some(23.0), ..Default::default() });
+        braton.price = Some(market::Price {
+            sold_median: Some(23.0),
+            ..Default::default()
+        });
         let mut valkyr = set("Valkyr Prime", "Warframes", 2);
-        valkyr.price = Some(market::Price { sold_median: Some(81.0), ..Default::default() });
+        valkyr.price = Some(market::Price {
+            sold_median: Some(81.0),
+            ..Default::default()
+        });
         let mut mesa = set("Mesa Prime", "Warframes", 1);
-        mesa.price = Some(market::Price { sold_median: Some(120.0), ..Default::default() });
+        mesa.price = Some(market::Price {
+            sold_median: Some(120.0),
+            ..Default::default()
+        });
         let mut rubico = set("Rubico Prime", "Primary", 1);
-        rubico.price = Some(market::Price { sold_median: Some(60.0), ..Default::default() });
+        rubico.price = Some(market::Price {
+            sold_median: Some(60.0),
+            ..Default::default()
+        });
         let sets = vec![
             braton,
             valkyr,
@@ -515,21 +591,30 @@ mod tests {
         ];
         assert_eq!(
             wts_message(&sets, 1.0, "WTS").as_deref(),
-            Some("WTS [Mesa Prime] 120p [Valkyr Prime] 80p [Chroma Prime] [Rubico Prime] 60p [Braton Prime] 25p")
+            Some(
+                "WTS [Mesa Prime] 120p [Valkyr Prime] 80p [Chroma Prime] [Rubico Prime] 60p [Braton Prime] 25p"
+            )
         );
         assert_eq!(
             wts_message(&sets, 1.5, "WTS").as_deref(),
-            Some("WTS [Mesa Prime] 180p [Valkyr Prime] 120p [Chroma Prime] [Rubico Prime] 90p [Braton Prime] 35p")
+            Some(
+                "WTS [Mesa Prime] 180p [Valkyr Prime] 120p [Chroma Prime] [Rubico Prime] 90p [Braton Prime] 35p"
+            )
         );
         assert_eq!(wts_message(&[set("Ash Prime", "Warframes", 0)], 1.0, "WTS"), None);
 
-        let many: Vec<PrimeSet> = (0..40).map(|i| set(&format!("Frame{i:02} Prime"), "Warframes", 1)).collect();
+        let many: Vec<PrimeSet> = (0..40)
+            .map(|i| set(&format!("Frame{i:02} Prime"), "Warframes", 1))
+            .collect();
         let msg = wts_message(&many, 1.0, "WTS").unwrap();
         assert_eq!(
             wts_message(&[mesa_only()], 1.0, "Vendo").as_deref(),
             Some("Vendo [Mesa Prime] 120p")
         );
-        assert_eq!(wts_message(&[set("Ash Prime", "Warframes", 0)], 1.0, "Vendo"), None);
+        assert_eq!(
+            wts_message(&[set("Ash Prime", "Warframes", 0)], 1.0, "Vendo"),
+            None
+        );
         assert!(msg.starts_with("WTS [Frame00 Prime]") && msg.chars().count() <= CHAT_LIMIT);
     }
 }

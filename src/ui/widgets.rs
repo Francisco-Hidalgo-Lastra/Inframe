@@ -4,115 +4,170 @@ use super::{Live, Shared};
 use crate::market;
 use crate::model::Item;
 
-pub const BG: Color32 = Color32::from_rgb(0x14, 0x16, 0x1b);
-pub const PANEL: Color32 = Color32::from_rgb(0x1b, 0x1e, 0x25);
-pub const RAISED: Color32 = Color32::from_rgb(0x24, 0x28, 0x31);
-pub const TEXT: Color32 = Color32::from_rgb(0xdc, 0xdf, 0xe5);
-pub const MUTED: Color32 = Color32::from_rgb(0x8b, 0x91, 0x9c);
-pub const ACCENT: Color32 = Color32::from_rgb(0xd9, 0xb7, 0x6a);
-pub const GOOD: Color32 = Color32::from_rgb(0x6c, 0xc4, 0x9a);
-pub const BAD: Color32 = Color32::from_rgb(0xe0, 0x6c, 0x6c);
-pub const COMMON: Color32 = Color32::from_rgb(0xc2, 0x8f, 0x5c);
-pub const UNCOMMON: Color32 = Color32::from_rgb(0xb8, 0xc0, 0xcc);
-pub const RARE: Color32 = Color32::from_rgb(0xe8, 0xc8, 0x5a);
+pub const BG: Color32 = Color32::from_rgb(17, 20, 29);
+pub const PANEL: Color32 = Color32::from_rgb(22, 26, 37);
+pub const RAISED: Color32 = Color32::from_rgb(34, 39, 54);
+pub const LINE: Color32 = Color32::from_rgb(47, 53, 70);
+pub const TEXT: Color32 = Color32::from_rgb(237, 239, 247);
+pub const MUTED: Color32 = Color32::from_rgb(159, 168, 189);
+pub const ACCENT: Color32 = Color32::from_rgb(185, 173, 255);
+pub const GOOD: Color32 = Color32::from_rgb(118, 219, 186);
+pub const BAD: Color32 = Color32::from_rgb(239, 156, 144);
+pub const COMMON: Color32 = Color32::from_rgb(219, 169, 129);
+pub const UNCOMMON: Color32 = Color32::from_rgb(184, 203, 221);
+pub const RARE: Color32 = Color32::from_rgb(239, 204, 132);
+pub const ROW_H: f32 = 33.0;
 
-pub const ROW_H: f32 = 28.0;
+pub fn display_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name("display".into()))
+}
 
 pub fn style(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "barlow".into(),
+        egui::FontData::from_static(include_bytes!("../../assets/fonts/Interface.ttf")).into(),
+    );
+    fonts.font_data.insert(
+        "display".into(),
+        egui::FontData::from_static(include_bytes!("../../assets/fonts/Display.ttf")).into(),
+    );
+    let body = fonts.families.get_mut(&egui::FontFamily::Proportional).unwrap();
+    body.insert(0, "barlow".into());
+    let mut display = body.clone();
+    display.insert(0, "display".into());
+    fonts
+        .families
+        .insert(egui::FontFamily::Name("display".into()), display);
+    ctx.set_fonts(fonts);
     ctx.set_theme(egui::Theme::Dark);
     ctx.all_styles_mut(|s| {
-        s.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        s.spacing.item_spacing = egui::vec2(8.0, 5.0);
         s.spacing.button_padding = egui::vec2(10.0, 5.0);
         s.spacing.interact_size.y = 26.0;
-        for font in s.text_styles.values_mut() {
-            font.size *= 1.08;
-        }
+        s.text_styles
+            .insert(egui::TextStyle::Body, egui::FontId::proportional(15.0));
+        s.text_styles
+            .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
         let v = &mut s.visuals;
         v.panel_fill = BG;
         v.window_fill = PANEL;
-        v.extreme_bg_color = Color32::from_rgb(0x10, 0x12, 0x16);
-        v.faint_bg_color = Color32::from_rgb(0x19, 0x1c, 0x22);
+        v.extreme_bg_color = BG;
+        v.faint_bg_color = Color32::from_rgb(26, 30, 42);
         v.override_text_color = Some(TEXT);
-        v.selection.bg_fill = ACCENT.linear_multiply(0.28);
+        v.selection.bg_fill = Color32::from_rgb(55, 49, 80);
         v.selection.stroke = Stroke::new(1.0, ACCENT);
         v.hyperlink_color = ACCENT;
         v.widgets.inactive.weak_bg_fill = RAISED;
         v.widgets.inactive.bg_fill = RAISED;
-        v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x2e, 0x33, 0x3e);
-        v.widgets.active.weak_bg_fill = Color32::from_rgb(0x36, 0x3c, 0x48);
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0, LINE);
+        v.widgets.hovered.weak_bg_fill = Color32::from_rgb(52, 56, 74);
+        v.widgets.active.weak_bg_fill = Color32::from_rgb(61, 56, 83);
         for w in [
             &mut v.widgets.inactive,
             &mut v.widgets.hovered,
             &mut v.widgets.active,
             &mut v.widgets.noninteractive,
         ] {
-            w.corner_radius = CornerRadius::same(6);
+            w.corner_radius = CornerRadius::same(5);
         }
-        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x2a, 0x2e, 0x37));
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
     });
 }
 
 pub fn header_frame() -> egui::Frame {
-    egui::Frame::new()
-        .fill(PANEL)
-        .inner_margin(Margin::symmetric(16, 4))
+    egui::Frame::new().fill(BG).inner_margin(Margin::symmetric(20, 7))
 }
-
 pub fn side_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(PANEL)
-        .inner_margin(Margin::symmetric(12, 10))
+        .inner_margin(Margin::symmetric(18, 14))
 }
-
 pub fn central_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(BG)
-        .inner_margin(Margin::symmetric(14, 10))
+        .inner_margin(Margin::symmetric(22, 14))
 }
 
-pub fn tab_button(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
-    let text = RichText::new(label).size(15.0);
-    let text = if active { text.color(BG).strong() } else { text.color(MUTED) };
-    let fill = if active { ACCENT } else { Color32::TRANSPARENT };
-    ui.add(
-        egui::Button::new(text)
-            .fill(fill)
-            .stroke(Stroke::NONE)
-            .corner_radius(CornerRadius::same(6))
-            .min_size(egui::vec2(96.0, 30.0)),
-    )
+pub fn heading(ui: &mut egui::Ui, title: &str) {
+    ui.label(RichText::new(title).font(display_font(22.0)).color(TEXT));
+    ui.add_space(4.0);
+}
+
+pub fn eyebrow(ui: &mut egui::Ui, title: &str) {
+    ui.label(
+        RichText::new(title.to_uppercase())
+            .size(11.0)
+            .monospace()
+            .extra_letter_spacing(1.15)
+            .color(MUTED),
+    );
 }
 
 pub fn primary_button(label: &str) -> egui::Button<'static> {
     egui::Button::new(RichText::new(label.to_owned()).color(BG).strong())
         .fill(ACCENT)
+        .stroke(Stroke::NONE)
         .min_size(egui::vec2(0.0, 30.0))
 }
 
 pub fn chip(ui: &mut egui::Ui, text: &str, color: Color32) {
-    egui::Frame::new()
-        .fill(color.linear_multiply(0.18))
-        .corner_radius(4.0)
-        .inner_margin(Margin::symmetric(6, 1))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).size(12.0).color(color));
-        });
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), egui::FontId::proportional(12.0), color);
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(galley.size().x + 14.0, 20.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 4, color.linear_multiply(0.15));
+    ui.painter()
+        .galley(rect.center() - galley.size() * 0.5, galley, color);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), text));
+}
+
+pub fn metrics(ui: &mut egui::Ui, values: &[(&str, String, Color32)]) {
+    ui.columns(values.len(), |cols| {
+        for (col, (name, value, color)) in cols.iter_mut().zip(values) {
+            egui::Frame::new()
+                .fill(PANEL)
+                .stroke(Stroke::new(1.0, LINE))
+                .corner_radius(6)
+                .inner_margin(Margin::symmetric(11, 8))
+                .show(col, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(*name).size(13.0).color(MUTED));
+                    ui.label(RichText::new(value).font(display_font(24.0)).color(*color));
+                });
+        }
+    });
 }
 
 /// A search field with a clear button. Ctrl+F focuses it.
 pub fn search_box(ui: &mut egui::Ui, text: &mut String, hint: &str, width: f32) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
+        let available = ui.available_width().min(width);
+        let clear_width = if text.is_empty() { 0.0 } else { 34.0 };
         let resp = ui.add(
             egui::TextEdit::singleline(text)
                 .hint_text(hint)
-                .desired_width(width)
-                .margin(egui::vec2(8.0, 5.0)),
+                .desired_width((available - clear_width).max(60.0))
+                .background_color(RAISED)
+                .margin(Margin {
+                    left: 32,
+                    right: 8,
+                    top: 8,
+                    bottom: 8,
+                }),
+        );
+        let center = egui::pos2(resp.rect.left() + 14.0, resp.rect.center().y - 1.0);
+        ui.painter().circle_stroke(center, 4.5, Stroke::new(1.3, MUTED));
+        ui.painter().line_segment(
+            [center + egui::vec2(3.0, 3.0), center + egui::vec2(7.0, 7.0)],
+            Stroke::new(1.3, MUTED),
         );
         if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
             resp.request_focus();
         }
-        if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if (resp.has_focus() || resp.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             text.clear();
             changed = true;
         }
@@ -148,10 +203,21 @@ pub fn sort_header<K: PartialEq + Copy>(
         ""
     };
     let color = if *sort == key { ACCENT } else { MUTED };
-    let resp = ui.add(
-        egui::Label::new(RichText::new(format!("{label}{arrow}")).color(color).strong())
-            .sense(egui::Sense::click()),
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::click());
+    let (pos, align) = if default_descending {
+        (rect.right_center(), egui::Align2::RIGHT_CENTER)
+    } else {
+        (rect.left_center(), egui::Align2::LEFT_CENTER)
+    };
+    ui.painter().text(
+        pos,
+        align,
+        format!("{}{arrow}", label.to_uppercase()),
+        egui::FontId::monospace(11.0),
+        color,
     );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Sort by {label}")));
     if resp.clicked() {
         if *sort == key {
             *descending = !*descending;
@@ -188,26 +254,42 @@ pub fn fmt_plat(p: f64) -> String {
 
 fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(10.0);
-    ui.label(RichText::new(title.to_uppercase()).size(11.5).color(MUTED).strong());
+    ui.label(
+        RichText::new(title.to_uppercase())
+            .size(11.5)
+            .color(MUTED)
+            .strong(),
+    );
     ui.add_space(2.0);
 }
 
 /// Right-hand panel for one item: price, online sellers, market link.
 pub fn item_details(ui: &mut egui::Ui, item: &Item, shared: &mut Shared) {
     let row = &item.row;
-    ui.label(RichText::new(&row.name).size(18.0).strong());
+    eyebrow(ui, row.category);
+    heading(ui, &row.name);
     if row.tradable {
-        let price = match item.unit_value() {
-            Some(v) => RichText::new(fmt_plat(v)).size(16.0).strong().color(ACCENT),
-            None if shared.prices_loading => RichText::new("Loading price…").color(MUTED),
-            None => RichText::new("No price").color(MUTED),
-        };
-        ui.label(price);
+        let price = item.unit_value().map(fmt_plat).unwrap_or_else(|| {
+            if shared.prices_loading {
+                "Loading…".into()
+            } else {
+                "Unpriced".into()
+            }
+        });
+        metrics(
+            ui,
+            &[("Owned", fmt_num(row.count), TEXT), ("Unit price", price, ACCENT)],
+        );
+        if let Some(total) = item.total_value() {
+            ui.label(RichText::new(format!("Stack value   {}", fmt_plat(total))).color(MUTED));
+        }
     } else {
-        ui.label(RichText::new("Not tradable").color(MUTED));
+        ui.label(RichText::new(format!("{} owned", fmt_num(row.count))).color(MUTED));
+        chip(ui, "Not tradable", MUTED);
     }
-
-    let Some(key) = item.market.clone().filter(|_| row.tradable) else { return };
+    let Some(key) = item.market.clone().filter(|_| row.tradable) else {
+        return;
+    };
     section(ui, "Online sellers now");
     match shared.want_orders(&key) {
         None | Some(Live::Loading) => {
@@ -227,7 +309,11 @@ pub fn item_details(ui: &mut egui::Ui, item: &Item, shared: &mut Shared) {
                     for o in orders.sell.iter().take(3) {
                         ui.label(RichText::new(fmt_plat(o.platinum as f64)).strong().color(ACCENT));
                         let who = RichText::new(&o.user);
-                        let who = if o.status == "ingame" { who } else { who.color(MUTED) };
+                        let who = if o.status == "ingame" {
+                            who
+                        } else {
+                            who.color(MUTED)
+                        };
                         ui.label(who).on_hover_text(&o.status);
                         ui.end_row();
                     }

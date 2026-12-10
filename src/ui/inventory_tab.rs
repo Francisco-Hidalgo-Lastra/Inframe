@@ -1,8 +1,8 @@
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
 
-use super::Shared;
 use super::widgets::{self, ACCENT, MUTED, ROW_H, fmt_num, fmt_plat};
+use super::{Shared, art};
 use crate::model::{Item, Model};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -75,25 +75,34 @@ impl State {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, shared: &mut Shared) {
-        let Some(model) = shared.model.as_ref() else { return };
+        let Some(model) = shared.model.as_ref() else {
+            return;
+        };
         if self.dirty {
             self.rebuild(model);
         }
 
-        egui::Panel::left("inv-cats")
-            .resizable(false)
-            .exact_size(210.0)
-            .frame(widgets::side_frame())
-            .show(ui, |ui| self.categories(ui, model));
-
+        let compact = self.selected.is_some() && ui.available_width() < 1160.0;
+        if !compact {
+            egui::Panel::left("inv-cats")
+                .resizable(false)
+                .exact_size(218.0)
+                .frame(widgets::side_frame())
+                .show(ui, |ui| {
+                    widgets::heading(ui, "Categories");
+                    self.categories(ui, model);
+                });
+        }
         let selected = self.selected.and_then(|i| model.items.get(i)).cloned();
         if let Some(item) = selected {
             egui::Panel::right("inv-detail")
                 .resizable(true)
-                .default_size(320.0)
+                .default_size(285.0)
+                .size_range(225.0..=375.0)
                 .frame(widgets::side_frame())
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        widgets::eyebrow(ui, "Item details");
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.small_button("✕").on_hover_text("Close").clicked() {
                                 self.selected = None;
@@ -106,17 +115,32 @@ impl State {
                 });
         }
 
-        let Some(model) = shared.model.as_ref() else { return };
+        let Some(model) = shared.model.as_ref() else {
+            return;
+        };
         egui::CentralPanel::default()
             .frame(widgets::central_frame())
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if widgets::search_box(ui, &mut self.search, "Search your inventory  (Ctrl+F)", 360.0) {
-                        self.dirty = true;
+                    ui.label(
+                        RichText::new(self.category.unwrap_or("All items"))
+                            .font(widgets::display_font(23.0)),
+                    );
+                    widgets::chip(ui, &fmt_num(self.view.len() as u64), MUTED);
+                    if compact {
+                        ui.menu_button("Filters", |ui| {
+                            ui.set_min_width(175.0);
+                            self.categories(ui, model);
+                        });
                     }
-                    ui.label(RichText::new(format!("{} items", fmt_num(self.view.len() as u64))).color(MUTED));
                 });
-                ui.add_space(6.0);
+                self.dirty |= widgets::search_box(
+                    ui,
+                    &mut self.search,
+                    "Search inventory",
+                    ui.available_width().min(480.0),
+                );
+                ui.add_space(4.0);
                 self.table(ui, model);
             });
     }
@@ -149,10 +173,38 @@ impl State {
                     [ui.available_width(), 26.0],
                     egui::Button::selectable(active, "").frame_when_inactive(false),
                 );
+                resp.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::Role::Button,
+                        true,
+                        active,
+                        format!("{label}, {n} entries"),
+                    )
+                });
                 let rect = resp.rect.shrink2(egui::vec2(8.0, 0.0));
+                let (glyph, tint) = category_icon(cat.unwrap_or("All items"));
+                art::icon(
+                    ui.painter(),
+                    rect.left_center() + egui::vec2(8.0, 0.0),
+                    13.0,
+                    glyph,
+                    if active { ACCENT } else { tint },
+                );
                 let color = if active { ACCENT } else { widgets::TEXT };
-                ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(14.5), color);
-                ui.painter().text(rect.right_center(), egui::Align2::RIGHT_CENTER, n.to_string(), egui::FontId::monospace(13.0), MUTED);
+                ui.painter().text(
+                    rect.left_center() + egui::vec2(23.0, 0.0),
+                    egui::Align2::LEFT_CENTER,
+                    label,
+                    egui::FontId::proportional(14.5),
+                    color,
+                );
+                ui.painter().text(
+                    rect.right_center(),
+                    egui::Align2::RIGHT_CENTER,
+                    fmt_num(n as u64),
+                    egui::FontId::monospace(11.5),
+                    MUTED,
+                );
                 if resp.clicked() {
                     self.category = cat;
                     self.dirty = true;
@@ -166,17 +218,31 @@ impl State {
     }
 
     fn table(&mut self, ui: &mut egui::Ui, model: &Model) {
+        if self.view.is_empty() {
+            ui.add_space(18.0);
+            ui.label(RichText::new("No items match your filters.").color(MUTED));
+            return;
+        }
+        let wide = ui.available_width() >= 680.0;
+        // Let the whole row, including its text, open the detail panel.
+        ui.style_mut().interaction.selectable_labels = false;
         let mut resort = false;
         let mut clicked = None;
-        TableBuilder::new(ui)
+        let table = TableBuilder::new(ui)
             .striped(true)
             .sense(egui::Sense::click())
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::remainder().at_least(220.0).clip(true))
-            .columns(Column::exact(80.0), 3)
+            .column(Column::remainder().at_least(115.0).clip(true));
+        let table = if wide {
+            table.column(Column::exact(145.0))
+        } else {
+            table
+        };
+        table.columns(Column::exact(if wide { 85.0 } else { 54.0 }), 3)
             .header(ROW_H, |mut h| {
                 let (s, d) = (&mut self.sort, &mut self.descending);
                 h.col(|ui| resort |= widgets::sort_header(ui, "Name", Sort::Name, s, d, false));
+                if wide { h.col(|ui| widgets::eyebrow(ui, "Category")); }
                 h.col(|ui| resort |= widgets::sort_header(ui, "Qty", Sort::Count, s, d, true));
                 h.col(|ui| {
                     resort |= widgets::sort_header(ui, "Price", Sort::Price, s, d, true);
@@ -186,24 +252,29 @@ impl State {
                 h.col(|ui| resort |= widgets::sort_header(ui, "Total", Sort::Total, s, d, true));
             })
             .body(|body| {
-                body.rows(ROW_H, self.view.len(), |mut row| {
+                body.rows(38.0, self.view.len(), |mut row| {
                     let idx = self.view[row.index()];
                     let it = &model.items[idx];
                     row.set_selected(self.selected == Some(idx));
                     row.col(|ui| {
-                        ui.label(&it.row.name);
+                        let (glyph, color) = category_icon(it.row.category);
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
+                        ui.painter().rect_filled(r, 5.0, color.linear_multiply(0.11));
+                        art::icon(ui.painter(), r.center(), 16.0, glyph, color);
+                        ui.add(egui::Label::new(&it.row.name).truncate()).on_hover_text(&it.row.name);
                         if let Some(r) = it.row.rank.filter(|&r| r > 0) {
                             ui.label(RichText::new(format!("rank {r}")).size(12.0).color(MUTED));
                         }
                     });
+                    if wide { row.col(|ui| { ui.label(RichText::new(it.row.category).size(13.0).color(MUTED)); }); }
                     let num = |ui: &mut egui::Ui, text: RichText| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(text.monospace());
                         });
                     };
                     row.col(|ui| num(ui, RichText::new(fmt_num(it.row.count))));
-                    row.col(|ui| num(ui, RichText::new(price(it).map(fmt_plat).unwrap_or_default())));
-                    row.col(|ui| num(ui, RichText::new(total(it).map(fmt_plat).unwrap_or_default()).color(ACCENT)));
+                    row.col(|ui| num(ui, RichText::new(price(it).map(fmt_plat).unwrap_or_else(|| "–".into()))));
+                    row.col(|ui| num(ui, RichText::new(total(it).map(fmt_plat).unwrap_or_else(|| "–".into())).color(ACCENT)));
                     if row.response().clicked() {
                         clicked = Some(idx);
                     }
@@ -215,5 +286,20 @@ impl State {
         if resort {
             self.dirty = true;
         }
+    }
+}
+
+fn category_icon(category: &str) -> (art::Icon, egui::Color32) {
+    use art::Icon;
+    match category {
+        "All items" => (Icon::Grid, ACCENT),
+        "Relics" | "Ayatan" | "Arcanes" => (Icon::Relic, widgets::GOOD),
+        "Mods" | "Blueprints" | "Cosmetics" => (Icon::Layers, ACCENT),
+        "Melee" | "Primary" | "Secondary" | "Arch-guns" | "Companion weapons" => {
+            (Icon::Bolt, widgets::COMMON)
+        }
+        "Warframes" | "Companions" | "Necramechs" => (Icon::Brand, widgets::RARE),
+        "Prime parts" => (Icon::Layers, widgets::RARE),
+        _ => (Icon::Box, widgets::UNCOMMON),
     }
 }

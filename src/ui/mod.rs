@@ -1,3 +1,4 @@
+mod art;
 mod inventory_tab;
 mod planner_tab;
 mod relics_tab;
@@ -45,6 +46,35 @@ enum Tab {
     Stats,
 }
 
+impl Tab {
+    const ALL: [Self; 5] = [
+        Self::Inventory,
+        Self::Relics,
+        Self::Sets,
+        Self::Planner,
+        Self::Stats,
+    ];
+
+    fn nav(self) -> (&'static str, art::Icon) {
+        match self {
+            Self::Inventory => ("Inventory", art::Icon::Box),
+            Self::Relics => ("Relics", art::Icon::Relic),
+            Self::Sets => ("Prime sets", art::Icon::Layers),
+            Self::Planner => ("Planner", art::Icon::Route),
+            Self::Stats => ("Stats", art::Icon::Bars),
+        }
+    }
+
+    fn tint(self) -> egui::Color32 {
+        match self {
+            Self::Inventory | Self::Stats => ACCENT,
+            Self::Relics => widgets::GOOD,
+            Self::Sets => widgets::RARE,
+            Self::Planner => egui::Color32::from_rgb(151, 198, 250),
+        }
+    }
+}
+
 pub enum Live {
     Loading,
     Done(LiveOrders),
@@ -72,9 +102,7 @@ impl Shared {
     /// Like `want_orders`, without borrowing the result, for callers that
     /// read the model at the same time. Read the answer with `orders`.
     pub fn request_orders(&mut self, key: &MarketKey) {
-        if !self.live.contains_key(key)
-            && self.wanted.as_ref().is_none_or(|(k, _)| k != key)
-        {
+        if !self.live.contains_key(key) && self.wanted.as_ref().is_none_or(|(k, _)| k != key) {
             self.wanted = Some((key.clone(), Instant::now()));
         }
     }
@@ -96,6 +124,8 @@ pub struct App {
     error: Option<String>,
     fetcher: Arc<Mutex<Fetcher>>,
     tab: Tab,
+    banners: art::Banners,
+    source: Option<Source>,
     inventory_tab: inventory_tab::State,
     relics_tab: relics_tab::State,
     sets_tab: sets_tab::State,
@@ -126,6 +156,8 @@ impl App {
             error: None,
             fetcher: Arc::default(),
             tab: Tab::Inventory,
+            banners: art::Banners::load(&cc.egui_ctx),
+            source: None,
             inventory_tab: Default::default(),
             relics_tab: Default::default(),
             sets_tab: Default::default(),
@@ -218,7 +250,8 @@ impl App {
                         Err(e) => self.error = Some(format!("Prices: {e}")),
                     }
                 }
-                Job::Inventory(Ok(v), _) => {
+                Job::Inventory(Ok(v), source) => {
+                    self.source = Some(source);
                     self.busy = None;
                     self.raw = Some(v);
                     self.reparse();
@@ -302,31 +335,58 @@ impl App {
 
     fn header(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("INFRAME").size(20.0).strong().color(ACCENT));
+            let (mark, _) = ui.allocate_exact_size(egui::vec2(29.0, 38.0), egui::Sense::hover());
+            art::icon(ui.painter(), mark.center(), 29.0, art::Icon::Brand, ACCENT);
+            ui.label(
+                RichText::new("INFRAME")
+                    .font(widgets::display_font(23.0))
+                    .extra_letter_spacing(1.6),
+            );
             ui.add_space(16.0);
-            for (tab, label) in [
-                (Tab::Inventory, "Inventory"),
-                (Tab::Relics, "Relics"),
-                (Tab::Sets, "Prime sets"),
-                (Tab::Planner, "Planner"),
-                (Tab::Stats, "Stats"),
-            ] {
-                if widgets::tab_button(ui, label, self.tab == tab).clicked() {
+            ui.separator();
+            ui.add_space(8.0);
+            for tab in Tab::ALL {
+                let (label, glyph) = tab.nav();
+                let active = self.tab == tab;
+                let text = ui.painter().layout_no_wrap(
+                    label.to_owned(),
+                    egui::FontId::proportional(15.0),
+                    if active { widgets::TEXT } else { MUTED },
+                );
+                let (r, response) =
+                    ui.allocate_exact_size(egui::vec2(text.size().x + 40.0, 34.0), egui::Sense::click());
+                response
+                    .widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, label));
+                if active || response.hovered() {
+                    ui.painter().rect_filled(
+                        r,
+                        5.0,
+                        if active {
+                            tab.tint().linear_multiply(0.19)
+                        } else {
+                            widgets::RAISED
+                        },
+                    );
+                }
+                art::icon(
+                    ui.painter(),
+                    egui::pos2(r.left() + 15.0, r.center().y),
+                    15.0,
+                    glyph,
+                    if active { tab.tint() } else { MUTED },
+                );
+                ui.painter().galley(
+                    egui::pos2(r.left() + 28.0, r.center().y - text.size().y / 2.0),
+                    text,
+                    widgets::TEXT,
+                );
+                if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.tab = tab;
                 }
             }
-
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let can = self.busy.is_none() && self.catalog.is_some();
-                let refresh = ui
-                    .add_enabled(can, widgets::primary_button("Refresh from game"))
-                    .on_hover_text("Reads your session from the running game, downloads your inventory and reloads prices. Shortcut: F5");
-                if refresh.clicked() {
-                    self.refresh(&ctx);
-                }
-                ui.menu_button("⋯", |ui| {
+                ui.menu_button("•••", |ui| {
                     if ui.button("Update item names").clicked() {
                         self.load_catalog(true, &ctx);
                         ui.close();
@@ -335,9 +395,17 @@ impl App {
                         self.load_prices(true, &ctx);
                         ui.close();
                     }
-                });
-                ui.add_space(12.0);
-                self.status(ui);
+                })
+                .response
+                .on_hover_text("Data updates");
+                let can = self.busy.is_none() && self.catalog.is_some();
+                if ui
+                    .add_enabled(can, widgets::primary_button("Refresh from game"))
+                    .on_hover_text("Read your inventory and refresh market prices (F5)")
+                    .clicked()
+                {
+                    self.refresh(&ctx);
+                }
             });
         });
 
@@ -358,29 +426,99 @@ impl App {
                     });
                 });
         }
-        ui.add_space(8.0);
     }
 
-    fn status(&self, ui: &mut egui::Ui) {
-        let msg = self.busy.or(self.shared.prices_loading.then_some("Loading prices"));
-        if let Some(msg) = msg {
-            ui.label(RichText::new(msg).color(MUTED));
-            ui.spinner();
-        }
+    fn footer(&self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let loading = self
+                .busy
+                .or(self.shared.prices_loading.then_some("Loading prices"));
+            let label = loading.unwrap_or(match self.source {
+                Some(Source::Game) => "Inventory refreshed",
+                Some(Source::Disk) => "Saved inventory",
+                None => "Awaiting inventory",
+            });
+            let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 16.0), egui::Sense::hover());
+            ui.painter().circle_filled(
+                r.center(),
+                3.0,
+                if loading.is_some() {
+                    widgets::RARE
+                } else if self.source.is_some() {
+                    widgets::GOOD
+                } else {
+                    MUTED
+                },
+            );
+            ui.label(RichText::new(label).size(12.0).color(MUTED));
+            if loading.is_some() {
+                ui.add(egui::Spinner::new().size(12.0));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new("F5   Refresh").monospace().size(11.0).color(MUTED));
+                if self.tab != Tab::Stats && self.shared.model.is_some() {
+                    ui.separator();
+                    ui.label(
+                        RichText::new("Ctrl F   Search")
+                            .monospace()
+                            .size(11.0)
+                            .color(MUTED),
+                    );
+                }
+            });
+        });
+    }
+
+    fn banner(&self, ui: &mut egui::Ui) {
+        use widgets::fmt_num;
+        let summary = if let Some(m) = &self.shared.model {
+            match self.tab {
+                Tab::Inventory => format!(
+                    "{} item entries    /    {} tradable entries",
+                    fmt_num(m.items.len() as u64),
+                    fmt_num(m.items.iter().filter(|i| i.row.tradable).count() as u64)
+                ),
+                Tab::Relics => format!(
+                    "{} relics owned    /    {} relic types",
+                    fmt_num(m.relics.iter().map(|r| r.total_owned()).sum()),
+                    fmt_num(m.relics.len() as u64)
+                ),
+                Tab::Sets => format!(
+                    "{} sets in your collection    /    {} complete copies",
+                    fmt_num(m.sets.len() as u64),
+                    fmt_num(m.sets.iter().map(|s| s.complete).sum())
+                ),
+                Tab::Planner => "Find the relics most likely to complete your Prime sets.".into(),
+                Tab::Stats => self
+                    .inv
+                    .as_ref()
+                    .map(|i| {
+                        format!(
+                            "Mastery rank {}    /    {} trades left today",
+                            i.summary.mastery_rank, i.summary.trades_left
+                        )
+                    })
+                    .unwrap_or_default(),
+            }
+        } else {
+            "Warframe inventory companion".into()
+        };
+        self.banners.show(ui, self.tab, &summary);
     }
 
     fn empty_state(&self, ui: &mut egui::Ui) {
-        ui.add_space(80.0);
+        ui.add_space((ui.available_height() * 0.24).max(12.0));
         ui.vertical_centered(|ui| {
             if self.busy.is_some() {
                 ui.spinner();
                 return;
             }
-            ui.label(RichText::new("No inventory yet").size(18.0).strong());
+            let (r, _) = ui.allocate_exact_size(egui::vec2(48.0, 48.0), egui::Sense::hover());
+            art::icon(ui.painter(), r.center(), 38.0, art::Icon::Box, ACCENT);
+            widgets::heading(ui, "No inventory yet");
             ui.add_space(6.0);
             ui.label(
-                RichText::new("Start Warframe and log in, then press Refresh from game.")
-                    .color(MUTED),
+                RichText::new("Start Warframe and log in, then press Refresh from game.").color(MUTED),
             );
         });
     }
@@ -399,6 +537,20 @@ impl eframe::App for App {
         egui::Panel::top("header")
             .frame(widgets::header_frame())
             .show(ui, |ui| self.header(ui));
+
+        egui::Panel::bottom("status-bar")
+            .frame(widgets::header_frame())
+            .show(ui, |ui| self.footer(ui));
+        if self.reward_screen.is_none() {
+            egui::Panel::top("section-banner")
+                .frame(egui::Frame::new().fill(widgets::BG).inner_margin(egui::Margin {
+                    left: 18,
+                    right: 18,
+                    top: 5,
+                    bottom: 13,
+                }))
+                .show(ui, |ui| self.banner(ui));
+        }
 
         if let (Some(screen), Some(paths), Some(cat)) =
             (&self.reward_screen, &self.reward_paths, &self.catalog)
