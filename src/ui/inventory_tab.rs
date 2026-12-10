@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
 
@@ -18,11 +20,15 @@ pub struct State {
     search: String,
     category: Option<&'static str>,
     tradable_only: bool,
+    /// Keep one copy of each mod out of the list, the highest ranked one.
+    spares_only: bool,
     sort: Sort,
     descending: bool,
     /// Index into `model.items`.
     selected: Option<usize>,
     view: Vec<usize>,
+    /// Quantity shown for each entry of `model.items`, after `spares_only`.
+    qty: Vec<u64>,
 }
 
 impl Default for State {
@@ -32,10 +38,12 @@ impl Default for State {
             search: String::new(),
             category: None,
             tradable_only: false,
+            spares_only: false,
             sort: Sort::Name,
             descending: false,
             selected: None,
             view: Vec::new(),
+            qty: Vec::new(),
         }
     }
 }
@@ -45,29 +53,60 @@ fn price(it: &Item) -> Option<f64> {
     it.unit_value().filter(|_| it.row.tradable)
 }
 
-fn total(it: &Item) -> Option<f64> {
-    it.total_value().filter(|_| it.row.tradable)
+fn total(it: &Item, qty: u64) -> Option<f64> {
+    price(it).map(|p| p * qty as f64)
+}
+
+/// Each item's quantity, less one copy of every mod when `spares_only` is set.
+/// The copy kept back comes from the highest ranked stack.
+fn quantities(items: &[Item], spares_only: bool) -> Vec<u64> {
+    let mut qty: Vec<u64> = items.iter().map(|it| it.row.count).collect();
+    if spares_only {
+        // Rivens share a path, so the name (which names the weapon) is part of the key.
+        let mut best: HashMap<(&str, &str), usize> = HashMap::new();
+        for (i, it) in items.iter().enumerate() {
+            if it.row.category != "Mods" {
+                continue;
+            }
+            best.entry((&it.row.path, &it.row.name))
+                .and_modify(|b| {
+                    if it.row.rank > items[*b].row.rank {
+                        *b = i;
+                    }
+                })
+                .or_insert(i);
+        }
+        for i in best.into_values() {
+            qty[i] -= 1;
+        }
+    }
+    qty
 }
 
 impl State {
     fn rebuild(&mut self, model: &Model) {
         self.dirty = false;
         let items = &model.items;
+        self.qty = quantities(items, self.spares_only);
         self.view = (0..items.len())
             .filter(|&i| {
                 let r = &items[i].row;
-                (!self.tradable_only || r.tradable)
+                self.qty[i] > 0
+                    && (!self.tradable_only || r.tradable)
                     && self.category.is_none_or(|c| c == r.category)
                     && widgets::matches(&r.name, &self.search)
             })
             .collect();
-        self.view.sort_by(|&a, &b| {
-            let (a, b) = (&items[a], &items[b]);
+        let qty = &self.qty;
+        self.view.sort_by(|&ai, &bi| {
+            let (a, b) = (&items[ai], &items[bi]);
             let ord = match self.sort {
                 Sort::Name => a.row.name.to_lowercase().cmp(&b.row.name.to_lowercase()),
-                Sort::Count => a.row.count.cmp(&b.row.count),
+                Sort::Count => qty[ai].cmp(&qty[bi]),
                 Sort::Price => price(a).unwrap_or(-1.0).total_cmp(&price(b).unwrap_or(-1.0)),
-                Sort::Total => total(a).unwrap_or(-1.0).total_cmp(&total(b).unwrap_or(-1.0)),
+                Sort::Total => total(a, qty[ai])
+                    .unwrap_or(-1.0)
+                    .total_cmp(&total(b, qty[bi]).unwrap_or(-1.0)),
             }
             .then_with(|| a.row.name.cmp(&b.row.name));
             if self.descending { ord.reverse() } else { ord }
@@ -152,11 +191,19 @@ impl State {
         {
             self.dirty = true;
         }
+        if ui
+            .checkbox(&mut self.spares_only, "Only spare mods")
+            .on_hover_text("Leaves one copy of each mod out of the list, the highest ranked one.")
+            .changed()
+        {
+            self.dirty = true;
+        }
         ui.add_space(6.0);
         ui.separator();
         let mut counts: Vec<(&'static str, usize)> = Vec::new();
-        for it in &model.items {
-            if self.tradable_only && !it.row.tradable {
+        let qty = quantities(&model.items, self.spares_only);
+        for (it, &q) in model.items.iter().zip(&qty) {
+            if q == 0 || self.tradable_only && !it.row.tradable {
                 continue;
             }
             match counts.iter_mut().find(|(c, _)| *c == it.row.category) {
@@ -272,9 +319,10 @@ impl State {
                             ui.label(text.monospace());
                         });
                     };
-                    row.col(|ui| num(ui, RichText::new(fmt_num(it.row.count))));
+                    let qty = self.qty[idx];
+                    row.col(|ui| num(ui, RichText::new(fmt_num(qty))));
                     row.col(|ui| num(ui, RichText::new(price(it).map(fmt_plat).unwrap_or_else(|| "–".into()))));
-                    row.col(|ui| num(ui, RichText::new(total(it).map(fmt_plat).unwrap_or_else(|| "–".into())).color(ACCENT)));
+                    row.col(|ui| num(ui, RichText::new(total(it, qty).map(fmt_plat).unwrap_or_else(|| "–".into())).color(ACCENT)));
                     if row.response().clicked() {
                         clicked = Some(idx);
                     }
