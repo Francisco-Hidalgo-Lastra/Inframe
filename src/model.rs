@@ -162,6 +162,11 @@ impl Model {
                     None => (row.path.as_str(), row.rank, None),
                 };
                 let mitem = prices.and_then(|p| p.item(path));
+                let mut row = row.clone();
+                if row.category == "Arcanes" {
+                    // warframe.market knows every arcane's max rank; the export misses a few.
+                    row.max_rank = mitem.and_then(|m| m.max_rank).or(row.max_rank);
+                }
                 Item {
                     price: prices.and_then(|p| p.price(path, rank, subtype)),
                     ducats: cat
@@ -172,7 +177,7 @@ impl Model {
                         rank: m.max_rank.map(|max| rank.unwrap_or(0).min(max)),
                         subtype,
                     }),
-                    row: row.clone(),
+                    row,
                 }
             })
             .collect();
