@@ -20,7 +20,7 @@ pub struct State {
     search: String,
     category: Option<&'static str>,
     tradable_only: bool,
-    /// Keep one copy of each mod out of the list, the highest ranked one.
+    /// Keep one copy of each mod, and enough arcanes for one at max rank, out of the list.
     spares_only: bool,
     sort: Sort,
     descending: bool,
@@ -57,26 +57,47 @@ fn total(it: &Item, qty: u64) -> Option<f64> {
     price(it).map(|p| p * qty as f64)
 }
 
-/// Each item's quantity, less one copy of every mod when `spares_only` is set.
-/// The copy kept back comes from the highest ranked stack.
+/// Copies of an arcane that make one at `rank`: 1, 3, 6, 10, 15, 21.
+fn arcane_copies(rank: u64) -> u64 {
+    (rank + 1) * (rank + 2) / 2
+}
+
+/// Each item's quantity after `spares_only`, which holds back one copy of every mod,
+/// from the highest ranked stack, and enough copies of every arcane for one at max rank.
 fn quantities(items: &[Item], spares_only: bool) -> Vec<u64> {
     let mut qty: Vec<u64> = items.iter().map(|it| it.row.count).collect();
-    if spares_only {
-        // Rivens share a path, so the name (which names the weapon) is part of the key.
-        let mut best: HashMap<(&str, &str), usize> = HashMap::new();
-        for (i, it) in items.iter().enumerate() {
-            if it.row.category != "Mods" {
-                continue;
-            }
-            best.entry((&it.row.path, &it.row.name))
-                .and_modify(|b| {
-                    if it.row.rank > items[*b].row.rank {
-                        *b = i;
-                    }
-                })
-                .or_insert(i);
+    if !spares_only {
+        return qty;
+    }
+    // Rivens share a path, so the name (which names the weapon) is part of the key.
+    let mut groups: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
+    for (i, it) in items.iter().enumerate() {
+        if matches!(it.row.category, "Mods" | "Arcanes") {
+            groups.entry((&it.row.path, &it.row.name)).or_default().push(i);
         }
-        for i in best.into_values() {
+    }
+    for mut stacks in groups.into_values() {
+        stacks.sort_by_key(|&i| std::cmp::Reverse(items[i].row.rank));
+        let first = &items[stacks[0]].row;
+        if first.category == "Mods" {
+            qty[stacks[0]] -= 1;
+            continue;
+        }
+        // Hold back whole copies from the highest ranks down while they still fit.
+        let mut need = arcane_copies(first.max_rank.unwrap_or(5));
+        for &i in &stacks {
+            let c = arcane_copies(items[i].row.rank.unwrap_or(0));
+            let k = qty[i].min(need / c);
+            qty[i] -= k;
+            need -= k * c;
+        }
+        // Whatever is still missing comes from the smallest copy that covers it.
+        if need > 0
+            && let Some(&i) = stacks
+                .iter()
+                .filter(|&&i| qty[i] > 0)
+                .min_by_key(|&&i| items[i].row.rank)
+        {
             qty[i] -= 1;
         }
     }
@@ -193,7 +214,10 @@ impl State {
         }
         if ui
             .checkbox(&mut self.spares_only, "Only spare mods")
-            .on_hover_text("Leaves one copy of each mod out of the list, the highest ranked one.")
+            .on_hover_text(
+                "Leaves out one copy of each mod, the highest ranked one, \
+                 and enough copies of each arcane to make one at max rank.",
+            )
             .changed()
         {
             self.dirty = true;
@@ -349,5 +373,45 @@ fn category_icon(category: &str) -> (art::Icon, egui::Color32) {
         "Warframes" | "Companions" | "Necramechs" => (Icon::Brand, widgets::RARE),
         "Prime parts" => (Icon::Layers, widgets::RARE),
         _ => (Icon::Box, widgets::UNCOMMON),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inventory::Row;
+
+    fn item(category: &'static str, rank: u64, count: u64) -> Item {
+        Item {
+            row: Row {
+                name: "X".into(),
+                category,
+                count,
+                rank: Some(rank),
+                max_rank: Some(5),
+                tradable: true,
+                path: "/X".into(),
+            },
+            price: None,
+            ducats: None,
+            market: None,
+        }
+    }
+
+    #[test]
+    fn spares_hold_back_one_mod_and_a_max_rank_arcane() {
+        let mods = [item("Mods", 0, 2), item("Mods", 10, 1)];
+        assert_eq!(quantities(&mods, true), [2, 0]);
+
+        // 30 rank 0 copies: 21 make one rank 5.
+        assert_eq!(quantities(&[item("Arcanes", 0, 30)], true), [9]);
+        // Rank 3 (10) + rank 3 (10) + 1 copy = 21.
+        let a = [item("Arcanes", 3, 2), item("Arcanes", 0, 4)];
+        assert_eq!(quantities(&a, true), [0, 3]);
+        // Rank 4 (15) + rank 2 (6) = 21.
+        let a = [item("Arcanes", 4, 1), item("Arcanes", 2, 2)];
+        assert_eq!(quantities(&a, true), [0, 1]);
+        // Not enough for a full one: everything is held back.
+        assert_eq!(quantities(&[item("Arcanes", 0, 7)], true), [0]);
     }
 }

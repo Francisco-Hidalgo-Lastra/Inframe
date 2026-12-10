@@ -38,6 +38,8 @@ pub struct ItemInfo {
     pub tradable: bool,
     /// Category that overrides the inventory array the item came from.
     pub kind: Option<&'static str>,
+    /// Highest rank of an arcane, from the length of its stat table.
+    pub max_rank: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -270,7 +272,11 @@ impl Catalog {
                     ("ExportBoosters", Some(t)) => t.to_owned(),
                     _ => path.clone(),
                 };
-                items.insert(key, ItemInfo { name, tradable, kind });
+                let max_rank = match v["levelStats"].as_array() {
+                    Some(l) if export == "ExportArcanes" && !l.is_empty() => Some(l.len() as u64 - 1),
+                    _ => None,
+                };
+                items.insert(key, ItemInfo { name, tradable, kind, max_rank });
             }
         }
 
@@ -295,6 +301,7 @@ impl Catalog {
                     tradable,
                     // Prime blueprints carry a ducat value; they are prime parts too.
                     kind: ducat_value.map(|_| "Prime parts"),
+                    max_rank: None,
                 },
             );
         }

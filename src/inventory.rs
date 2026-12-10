@@ -13,6 +13,8 @@ pub struct Row {
     pub count: u64,
     /// Mod or arcane rank, when the inventory stores one.
     pub rank: Option<u64>,
+    /// Highest rank an arcane can reach.
+    pub max_rank: Option<u64>,
     pub tradable: bool,
     pub path: String,
 }
@@ -180,6 +182,7 @@ pub fn parse(json: &Value, catalog: &Catalog) -> Inventory {
                 category: info.kind.unwrap_or(category),
                 count,
                 rank,
+                max_rank: info.max_rank,
                 tradable,
                 path,
             }
