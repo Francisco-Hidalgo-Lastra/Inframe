@@ -82,9 +82,9 @@ pub struct SetPart {
     pub path: String,
     pub name: String,
     pub needed: u64,
-    /// Copies owned, unbuilt and built together.
+    /// Unbuilt copies, the only ones you can trade.
     pub owned: u64,
-    /// Of `owned`, the copies already built into a component.
+    /// Copies already built into a component. They don't count toward sets.
     pub built: u64,
     pub price: Option<Price>,
 }
@@ -294,7 +294,7 @@ fn prime_sets(
                 name: cat.get(&d.path).name,
                 path: d.path.clone(),
                 needed: d.needed,
-                owned: count(&d.path) + built,
+                owned: count(&d.path),
                 built,
                 price: prices.and_then(|p| p.price(&d.path, None, None)),
             });

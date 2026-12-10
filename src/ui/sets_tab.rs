@@ -392,7 +392,7 @@ fn details(ui: &mut egui::Ui, s: &PrimeSet, model: &Model, live: Option<&Live>) 
                             let text = format!("{}/{}", p.owned, p.needed);
                             let r = ui.label(RichText::new(text).monospace().color(color));
                             if p.built > 0 {
-                                r.on_hover_text(format!("{} of them already built", p.built));
+                                r.on_hover_text(format!("Plus {} built, which you can't trade", p.built));
                             }
                         });
                     });
