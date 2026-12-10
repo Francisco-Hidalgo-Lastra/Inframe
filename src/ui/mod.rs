@@ -1,5 +1,6 @@
 mod art;
 mod inventory_tab;
+mod market_tab;
 mod planner_tab;
 mod relics_tab;
 mod rewards_panel;
@@ -21,6 +22,7 @@ use crate::inventory::{self, Inventory};
 use crate::market::{self, LiveOrders, PriceBook};
 use crate::model::{MarketKey, Model};
 use crate::rewards;
+use crate::trends::History;
 use widgets::{ACCENT, BAD, MUTED};
 
 enum Job {
@@ -29,6 +31,7 @@ enum Job {
     Inventory(Result<Value, String>, Source),
     Orders(MarketKey, Result<LiveOrders, String>),
     Reward(rewards::Event),
+    History(Result<History, String>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -43,15 +46,17 @@ enum Tab {
     Relics,
     Sets,
     Planner,
+    Market,
     Stats,
 }
 
 impl Tab {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Inventory,
         Self::Relics,
         Self::Sets,
         Self::Planner,
+        Self::Market,
         Self::Stats,
     ];
 
@@ -61,6 +66,7 @@ impl Tab {
             Self::Relics => ("Relics", art::Icon::Relic),
             Self::Sets => ("Prime sets", art::Icon::Layers),
             Self::Planner => ("Planner", art::Icon::Route),
+            Self::Market => ("Market", art::Icon::Trend),
             Self::Stats => ("Stats", art::Icon::Bars),
         }
     }
@@ -71,6 +77,7 @@ impl Tab {
             Self::Relics => widgets::GOOD,
             Self::Sets => widgets::RARE,
             Self::Planner => egui::Color32::from_rgb(151, 198, 250),
+            Self::Market => market_tab::TINT,
         }
     }
 }
@@ -130,6 +137,9 @@ pub struct App {
     relics_tab: relics_tab::State,
     sets_tab: sets_tab::State,
     planner_tab: planner_tab::State,
+    market_tab: market_tab::State,
+    history: Option<History>,
+    history_loading: bool,
     /// Reward names mapped to their paths, set once the watcher runs.
     reward_paths: Option<HashMap<String, String>>,
     reward_screen: Option<rewards_panel::Screen>,
@@ -162,6 +172,9 @@ impl App {
             relics_tab: Default::default(),
             sets_tab: Default::default(),
             planner_tab: Default::default(),
+            market_tab: Default::default(),
+            history: None,
+            history_loading: false,
             reward_paths: None,
             reward_screen: None,
         };
@@ -194,6 +207,18 @@ impl App {
         self.shared.prices_loading = true;
         self.spawn(ctx, move || {
             Job::Prices(PriceBook::load(refresh).map_err(|e| format!("{e:#}")))
+        });
+    }
+
+    /// Loads the daily price history, which the price book's item list
+    /// has to be on disk for.
+    fn load_history(&mut self, ctx: &egui::Context) {
+        if self.history_loading {
+            return;
+        }
+        self.history_loading = true;
+        self.spawn(ctx, || {
+            Job::History(History::load().map_err(|e| format!("{e:#}")))
         });
     }
 
@@ -246,6 +271,7 @@ impl App {
                         Ok(p) => {
                             self.prices = Some(p);
                             self.rebuild_model();
+                            self.load_history(ctx);
                         }
                         Err(e) => self.error = Some(format!("Prices: {e}")),
                     }
@@ -268,6 +294,16 @@ impl App {
                         Err(e) => Live::Failed(e),
                     };
                     self.shared.live.insert(key, live);
+                }
+                Job::History(res) => {
+                    self.history_loading = false;
+                    match res {
+                        Ok(h) => {
+                            self.history = Some(h);
+                            self.market_tab.dirty = true;
+                        }
+                        Err(e) => self.error = Some(format!("Price history: {e}")),
+                    }
                 }
                 Job::Reward(event) => {
                     use rewards_panel::Screen;
@@ -330,6 +366,7 @@ impl App {
             self.relics_tab.dirty = true;
             self.sets_tab.dirty = true;
             self.planner_tab.dirty = true;
+            self.market_tab.dirty = true;
         }
     }
 
@@ -346,16 +383,27 @@ impl App {
             ui.add_space(16.0);
             ui.separator();
             ui.add_space(8.0);
-            for tab in Tab::ALL {
+            let labels: Vec<_> = Tab::ALL
+                .iter()
+                .map(|tab| {
+                    ui.painter().layout_no_wrap(
+                        tab.nav().0.to_owned(),
+                        egui::FontId::proportional(15.0),
+                        if self.tab == *tab { widgets::TEXT } else { MUTED },
+                    )
+                })
+                .collect();
+            // Room for the refresh button and the menu. Below that the tabs
+            // show only their icons.
+            let full: f32 = labels.iter().map(|t| t.size().x + 40.0 + ui.spacing().item_spacing.x).sum();
+            let compact = full > ui.available_width() - 210.0;
+            for (tab, text) in Tab::ALL.into_iter().zip(labels) {
                 let (label, glyph) = tab.nav();
                 let active = self.tab == tab;
-                let text = ui.painter().layout_no_wrap(
-                    label.to_owned(),
-                    egui::FontId::proportional(15.0),
-                    if active { widgets::TEXT } else { MUTED },
-                );
+                let width = if compact { 34.0 } else { text.size().x + 40.0 };
                 let (r, response) =
-                    ui.allocate_exact_size(egui::vec2(text.size().x + 40.0, 34.0), egui::Sense::click());
+                    ui.allocate_exact_size(egui::vec2(width, 34.0), egui::Sense::click());
+                let response = if compact { response.on_hover_text(label) } else { response };
                 response
                     .widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, label));
                 if active || response.hovered() {
@@ -371,16 +419,18 @@ impl App {
                 }
                 art::icon(
                     ui.painter(),
-                    egui::pos2(r.left() + 15.0, r.center().y),
+                    egui::pos2(if compact { r.center().x } else { r.left() + 15.0 }, r.center().y),
                     15.0,
                     glyph,
                     if active { tab.tint() } else { MUTED },
                 );
-                ui.painter().galley(
-                    egui::pos2(r.left() + 28.0, r.center().y - text.size().y / 2.0),
-                    text,
-                    widgets::TEXT,
-                );
+                if !compact {
+                    ui.painter().galley(
+                        egui::pos2(r.left() + 28.0, r.center().y - text.size().y / 2.0),
+                        text,
+                        widgets::TEXT,
+                    );
+                }
                 if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.tab = tab;
                 }
@@ -489,6 +539,7 @@ impl App {
                     fmt_num(m.sets.iter().map(|s| s.complete).sum())
                 ),
                 Tab::Planner => "Find the relics most likely to complete your Prime sets.".into(),
+                Tab::Market => self.market_summary(),
                 Tab::Stats => self
                     .inv
                     .as_ref()
@@ -500,10 +551,24 @@ impl App {
                     })
                     .unwrap_or_default(),
             }
+        } else if self.tab == Tab::Market {
+            self.market_summary()
         } else {
             "Warframe inventory companion".into()
         };
         self.banners.show(ui, self.tab, &summary);
+    }
+
+    fn market_summary(&self) -> String {
+        match &self.history {
+            Some(h) if !h.dates.is_empty() => format!(
+                "{} items tracked    /    {} days of sales",
+                widgets::fmt_num(h.entries.len() as u64),
+                h.dates.len()
+            ),
+            _ if self.history_loading => "Downloading two weeks of market statistics".into(),
+            _ => "Prices over time from warframe.market".into(),
+        }
     }
 
     fn empty_state(&self, ui: &mut egui::Ui) {
@@ -573,6 +638,18 @@ impl eframe::App for App {
             }
         }
 
+        // The Market tab needs no inventory.
+        if self.tab == Tab::Market {
+            let loading = self.history_loading || self.shared.prices_loading;
+            self.market_tab.show(
+                ui,
+                &mut self.shared,
+                self.history.as_ref(),
+                loading,
+                self.catalog.as_ref(),
+            );
+            return;
+        }
         if self.shared.model.is_none() {
             egui::CentralPanel::default().show(ui, |ui| self.empty_state(ui));
             return;
@@ -583,6 +660,7 @@ impl eframe::App for App {
             Tab::Relics => self.relics_tab.show(ui, &mut self.shared),
             Tab::Sets => self.sets_tab.show(ui, &mut self.shared),
             Tab::Planner => self.planner_tab.show(ui, &mut self.shared),
+            Tab::Market => {}
             Tab::Stats => {
                 if let (Some(inv), Some(model)) = (&self.inv, &self.shared.model) {
                     stats_tab::show(ui, &inv.summary, model);

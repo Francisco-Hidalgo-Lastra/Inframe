@@ -500,7 +500,7 @@ fn details(ui: &mut egui::Ui, s: &PrimeSet, model: &Model, live: Option<&Live>) 
 }
 
 /// Up to five orders as price, quantity and player name.
-fn order_list(ui: &mut egui::Ui, id: &str, title: &str, orders: &[Order], empty: &str) {
+pub(super) fn order_list(ui: &mut egui::Ui, id: &str, title: &str, orders: &[Order], empty: &str) {
     ui.vertical(|ui| {
         widgets::eyebrow(ui, title);
         if orders.is_empty() {

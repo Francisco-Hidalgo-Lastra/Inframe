@@ -2,12 +2,20 @@
 
 A desktop viewer for your whole Warframe inventory, written in Rust with egui. It reads the session of the running game, downloads the inventory from Warframe's servers, and prices your tradable items and relics with warframe.market data.
 
-It has five tabs:
+It has six tabs:
 
 - **Inventory** lists every item with its quantity, price and stack value, and a category sidebar. "Only tradable items" hides the rest. The detail panel shows the price, the three cheapest sellers online now, and a link to warframe.market.
 - **Relics** lists your relics grouped across refinements, with what an intact copy sells for on warframe.market. For the selected relic it shows the run value of each refinement, then each drop with its rarity, its chance from the best refinement you own, its price and how many you own.
 - **Prime sets** lists every prime set you hold at least one part of, complete or not. For the selected set it shows the set price, what the missing parts cost, and each part with how many you own out of how many the set needs, its price and the relics that drop it. Below the parts it shows the 5 best sell orders and the 5 best buy orders for the set from players online on warframe.market. "Copy WTS message" copies your complete sets with prices as a trade chat message, such as `WTS [Chroma Prime] 120p [Valkyr Prime] 85p`, warframes first, then everything else, each group from the highest price down. Each price is the set price times the multiplier next to the button, rounded to the nearest 5p. The menu after the multiplier switches the first word between "WTS" and "Vendo". Warframe cuts chat messages at 180 characters, so the message holds only the sets that fit.
 - **Planner** ranks the relics you own, one row per refinement, by how much they help finish your prime sets. "Incomplete" is the expected platinum per run from parts your incomplete sets are missing: the sum of drop chance times part price. "Complete" is the same for the parts of one more copy of a set you have completed. The list sorts by the sum of both. The detail panel shows each drop with its chance, its price and the set that needs it.
+- **Market** gives an overview of warframe.market over the last 14 days, for every tradable item, owned or not. It works without the game. Six cards list what stands out:
+  - "Buy low, sell high" lists items where yesterday a buyer bid more than the lowest listing, with the margin and on how many of the last 7 days that happened. Listings under half the week's sale price and bids over twice it are left out, since they are most likely typos or wrong ranks.
+  - "Sets against parts" compares each prime set with the sum of its parts, and says which side to buy.
+  - "Rising" and "Falling" compare the average sale price of the last 3 days with the same 3 days a week earlier. Items under 5p are left out.
+  - "Your items on the move" ranks your tradable items by how much the value of your stack changed in that week.
+  - "Sales surges" lists items that sold at least 10 copies yesterday and at least twice their daily average, which catches new prime releases.
+
+  The search box, the category menu and the minimum sales per day filter every card. Click a row to see its price and sales for each of the 14 days, with a readout on hover, the parts of a set, and the live orders from players online. Above the live orders it says whether the highest bid tops the lowest listing right now.
 - **Stats** shows your platinum, credits, endo, aya, mastery rank and trades left today, plus totals for tradable items, relics and prime sets.
 
 When you crack a relic in a mission, a banner opens at the top of the Inframe window, over any tab. It shows each choice on the reward screen with its price, its ducat value, how many you own and which of your incomplete sets miss it, and marks the most valuable one. It closes with the reward screen, or with "Dismiss".
@@ -38,6 +46,7 @@ To check the detection, `inframe --probe` saves every relic reward name in memor
 Prices come from warframe.market, through two sources:
 
 - **Table prices** come from [relics.run](https://relics.run), which publishes warframe.market's statistics for every item once a day as one file. The price of an item is the median of yesterday's completed sales. When nothing sold, it is the cheapest listing of the day. The listing median is not used: it is weighted by quantity, so one seller with thousands of copies skews it. Mod and arcane prices use the rank you own: unranked, or maxed. Partly ranked copies are priced as unranked. The file is cached in `~/.cache/inframe/market/` and replaced once a day. "Refresh from game" checks for a newer file.
+- **Price history** for the Market tab comes from the same relics.run files, one per day for the last 14 days. Inframe keeps the sale median, sales, highest bid and lowest listing of each item, about 0.6 MB per day, in `~/.cache/inframe/market/history/`. The first start downloads the 14 files, about 4 MB each. After that it downloads one a day.
 - **Live orders** come from the warframe.market API, for the selected item only: the online sellers in the Inventory detail panel, and the sell and buy orders for the selected prime set. The request goes out after the selection stays on one item for 350 ms, to stay under the API's rate limit. "Refresh from game" drops the orders already fetched, so the selected item's orders load again.
 
 ## Relic drop chances

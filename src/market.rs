@@ -17,14 +17,14 @@ const ITEMS_URL: &str = "https://api.warframe.market/v2/items";
 const DUMP_URL: &str = "https://relics.run/history/price_history_";
 const USER_AGENT: &str = "inframe";
 
-fn cache_dir() -> PathBuf {
+pub fn cache_dir() -> PathBuf {
     dirs::cache_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("inframe")
         .join("market")
 }
 
-fn agent() -> ureq::Agent {
+pub fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(60)))
         .http_status_as_error(false)
@@ -33,7 +33,8 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
-fn get(agent: &ureq::Agent, url: &str) -> Result<Option<Vec<u8>>> {
+/// The body of a GET, or `None` on 404.
+pub fn download(agent: &ureq::Agent, url: &str) -> Result<Option<Vec<u8>>> {
     let mut resp = agent
         .get(url)
         .header("Language", "en")
@@ -50,7 +51,7 @@ fn get(agent: &ureq::Agent, url: &str) -> Result<Option<Vec<u8>>> {
 }
 
 /// UTC calendar date `days` days after 1970-01-01, as YYYY-MM-DD.
-fn civil_date(days: i64) -> String {
+pub fn civil_date(days: i64) -> String {
     // Howard Hinnant's days_from_civil inverse.
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -64,12 +65,18 @@ fn civil_date(days: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-fn today() -> i64 {
+/// Days since 1970-01-01, UTC.
+pub fn today() -> i64 {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
     (secs / 86_400) as i64
+}
+
+/// URL of relics.run's statistics file for one day.
+pub fn dump_url(date: &str) -> String {
+    format!("{DUMP_URL}{date}.json")
 }
 
 #[derive(Clone, Debug)]
@@ -138,7 +145,7 @@ impl PriceBook {
             .map(|t| t.elapsed().unwrap_or_default() > Duration::from_secs(86_400))
             .unwrap_or(true);
         if (refresh || stale)
-            && let Some(bytes) = get(&agent, ITEMS_URL)?
+            && let Some(bytes) = download(&agent, ITEMS_URL)?
         {
             std::fs::write(&items_path, bytes)?;
         }
@@ -175,7 +182,7 @@ impl PriceBook {
                 found = Some((date, path));
                 break;
             }
-            if let Some(bytes) = get(&agent, &format!("{DUMP_URL}{date}.json"))? {
+            if let Some(bytes) = download(&agent, &dump_url(&date))? {
                 std::fs::write(&path, bytes)?;
                 found = Some((date, path));
                 break;
@@ -285,7 +292,7 @@ pub fn live_orders(slug: &str, rank: Option<u64>, subtype: Option<&str>) -> Resu
     if let Some(s) = subtype {
         url.push_str(&format!("{sep}subtype={s}"));
     }
-    let body = get(&agent(), &url)?.context("item not found on warframe.market")?;
+    let body = download(&agent(), &url)?.context("item not found on warframe.market")?;
     let v: Value = serde_json::from_slice(&body)?;
     let mut sell = parse_orders(&v["data"]["sell"]);
     let mut buy = parse_orders(&v["data"]["buy"]);

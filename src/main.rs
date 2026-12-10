@@ -6,6 +6,7 @@ mod memory;
 mod model;
 mod probe;
 mod rewards;
+mod trends;
 mod ui;
 
 fn main() -> eframe::Result {
