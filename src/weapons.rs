@@ -108,12 +108,28 @@ fn kind(category: &str) -> Option<&'static str> {
 impl Weapon {
     /// Expected damage per second while firing, before mods: damage per shot
     /// times multishot times fire rate, scaled by the average crit bonus.
-    /// It ignores reloads and status effects. Crit chance above 100% gives
-    /// higher crit tiers, and the average still grows linearly with it.
-    pub fn dps(&self) -> Option<f64> {
+    /// Crit chance above 100% gives higher crit tiers, and the average still
+    /// grows linearly with it.
+    pub fn burst_dps(&self) -> Option<f64> {
         let rate = self.fire_rate.filter(|&r| r > 0.0)?;
         let crit = 1.0 + self.crit_chance.unwrap_or(0.0) * (self.crit_mult.unwrap_or(1.0) - 1.0);
         Some(self.damage * self.multishot.unwrap_or(1.0) * rate * crit)
+    }
+
+    /// Burst DPS averaged over emptying the magazine and reloading it. Each
+    /// shot takes one round whatever the multishot. Weapons without a
+    /// magazine or a reload time, like melee, keep their burst DPS. It
+    /// ignores status effects.
+    pub fn dps(&self) -> Option<f64> {
+        let burst = self.burst_dps()?;
+        let (Some(mag), Some(reload), Some(rate)) = (self.magazine, self.reload, self.fire_rate) else {
+            return Some(burst);
+        };
+        if mag == 0 || reload <= 0.0 {
+            return Some(burst);
+        }
+        let firing = mag as f64 / rate;
+        Some(burst * firing / (firing + reload))
     }
 }
 
@@ -256,7 +272,23 @@ mod tests {
         w.crit_chance = Some(0.5);
         w.crit_mult = Some(3.0);
         // 30 damage, 3 pellets, 2 shots a second, crits add 50% of 2x on average.
+        assert_eq!(w.burst_dps(), Some(360.0));
+        // No magazine or reload: nothing to average over.
         assert_eq!(w.dps(), Some(360.0));
+    }
+
+    #[test]
+    fn dps_spreads_damage_over_the_reload() {
+        let mut w = weapon("/W/Lato", "Lato", "/X");
+        w.fire_rate = Some(2.0);
+        w.multishot = Some(3.0);
+        w.magazine = Some(6);
+        w.reload = Some(1.0);
+        // 3 s to empty 6 rounds, then 1 s to reload: firing 3/4 of the time.
+        assert_eq!(w.burst_dps(), Some(180.0));
+        assert_eq!(w.dps(), Some(135.0));
+        w.reload = Some(0.0);
+        assert_eq!(w.dps(), Some(180.0));
     }
 
     #[test]

@@ -352,7 +352,7 @@ impl State {
         let cols: Vec<Col> = [
             col("Type", Sort::Kind, 120.0, "", true),
             col("Damage", Sort::Damage, 76.0, "Base damage per shot, or per hit for melee, before mods.", false),
-            col("DPS", Sort::Dps, 76.0, "Estimated damage per second before mods: damage × multishot × rate, with the average crit bonus. Ignores reloads and status.", false),
+            col("DPS", Sort::Dps, 76.0, "Estimated damage per second before mods: damage × multishot × rate, with the average crit bonus, averaged over firing the magazine and reloading. Ignores status.", false),
             col("Rate", Sort::FireRate, 64.0, "Shots per second. For melee, attack speed.", false),
             col("Crit", Sort::Crit, 64.0, "Critical chance.", false),
             col("Crit ×", Sort::CritMult, 62.0, "Critical damage multiplier.", false),
@@ -527,6 +527,9 @@ fn details(ui: &mut egui::Ui, w: &Weapon, icons: &mut Icons) {
         ("Crit multiplier", opt(w.crit_mult, 2, "×")),
         ("Estimated DPS", opt(w.dps(), 0, "")),
     ];
+    if w.dps() != w.burst_dps() {
+        rows.push(("Burst DPS", opt(w.burst_dps(), 0, "")));
+    }
     let mut add = |label: &'static str, value: Option<String>| {
         if let Some(v) = value {
             rows.push((label, v));
