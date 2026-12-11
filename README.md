@@ -2,7 +2,7 @@
 
 A desktop viewer for your whole Warframe inventory, written in Rust with egui. It reads the session of the running game, downloads the inventory from Warframe's servers, and prices your tradable items and relics with warframe.market data.
 
-It has six tabs:
+It has seven tabs:
 
 - **Inventory** lists every item with its quantity, price and stack value, and a category sidebar. "Only tradable items" hides the rest. "Only spare mods" leaves out one copy of each mod, taken from the highest ranked stack, and enough copies of each arcane to make one at max rank (21 for a rank 5 arcane, counting ranked copies by the copies that went into them), so what remains is what you can sell without losing anything. The detail panel shows the price, the three cheapest sellers online now, and a link to warframe.market.
 - **Relics** lists your relics grouped across refinements, with what an intact copy sells for on warframe.market. For the selected relic it shows the run value of each refinement, then each drop with its rarity, its chance from the best refinement you own, its price and how many you own.
@@ -16,6 +16,7 @@ It has six tabs:
   - "Sales surges" lists items that sold at least 10 copies yesterday and at least twice their daily average, which catches new prime releases.
 
   The search box, the category menu and the minimum sales per day filter every card. Click a row to see its price and sales for each of the 14 days, with a readout on hover, the parts of a set, and the live orders from players online. Above the live orders it says whether the highest bid tops the lowest listing right now.
+- **Weapons** lists every weapon in the game with its base damage per shot, fire rate (attack speed for melee), critical chance and multiplier, status chance, multishot, magazine, reload, mastery rank, max rank and Incarnon form. It works without the game. "Max rank" is 40 for Kuva, Tenet, Coda and the other weapons that level past 30. "Incarnon" says "Built in" for weapons like Laetum and Felarx, and "Genesis" for weapons an Incarnon Genesis fits: the base weapon and its Prime, Prisma, Wraith, Vandal, MK1 and other variants, but not akimbo versions. Click a row to see the damage split by type and the rest of the stats. The numbers come from the same public export as the item names, so "Update item names" refreshes them too.
 - **Stats** shows your platinum, credits, endo, aya, mastery rank and trades left today, plus totals for tradable items, relics and prime sets.
 
 When you crack a relic in a mission, a banner opens at the top of the Inframe window, over any tab. It shows each choice on the reward screen with its price, its ducat value, how many you own and which of your incomplete sets miss it, and marks the most valuable one. It closes with the reward screen, or with "Dismiss".

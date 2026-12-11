@@ -1,0 +1,242 @@
+//! Weapon stats from ExportWeapons, with Incarnon and rank 40 flags.
+
+use std::collections::HashSet;
+
+use serde_json::Value;
+
+/// Damage types in the order of the `damagePerShot` array
+/// (wiki.warframe.com/w/Public_Export). Slots 15 to 18 are drain types that
+/// no player weapon uses.
+pub const DAMAGE_TYPES: [&str; 20] = [
+    "Impact",
+    "Puncture",
+    "Slash",
+    "Heat",
+    "Cold",
+    "Electricity",
+    "Toxin",
+    "Blast",
+    "Radiation",
+    "Gas",
+    "Magnetic",
+    "Viral",
+    "Corrosive",
+    "Void",
+    "Tau",
+    "Cinematic",
+    "Shield drain",
+    "Health drain",
+    "Energy drain",
+    "True",
+];
+
+/// Weapons with an Incarnon form of their own. The export doesn't mark them.
+const NATIVE_INCARNON: &[&str] = &[
+    "Felarx", "Innodem", "Laetum", "Phenmor", "Praedos", "Onos", "Ruvox", "Thalys",
+];
+
+/// Prefixes and suffixes of the variants that take their base weapon's Genesis.
+const VARIANT_PREFIXES: &[&str] = &["Prisma ", "MK1-", "Dex ", "Telos ", "Synoid ", "Sancti ", "Rakta "];
+const VARIANT_SUFFIXES: &[&str] = &[" Prime", " Wraith", " Vandal"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Incarnon {
+    /// Built in, like the Zariman weapons.
+    Native,
+    /// Unlocked with an Incarnon Genesis adapter.
+    Genesis,
+}
+
+impl Incarnon {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Native => "Built in",
+            Self::Genesis => "Genesis",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Weapon {
+    pub path: String,
+    pub name: String,
+    /// "Primary", "Secondary", "Melee", ...
+    pub kind: &'static str,
+    /// Base damage per shot, or per hit for melee.
+    pub damage: f64,
+    /// Nonzero damage by type, as indices into `DAMAGE_TYPES`.
+    pub breakdown: Vec<(usize, f64)>,
+    /// Shots per second, or attack speed for melee.
+    pub fire_rate: Option<f64>,
+    pub crit_chance: Option<f64>,
+    pub crit_mult: Option<f64>,
+    pub status: Option<f64>,
+    pub multishot: Option<f64>,
+    pub magazine: Option<u64>,
+    pub reload: Option<f64>,
+    pub mastery: Option<u64>,
+    pub max_rank: u64,
+    pub incarnon: Option<Incarnon>,
+    pub heavy_attack: Option<f64>,
+    pub slam: Option<f64>,
+    pub slide: Option<f64>,
+    pub range: Option<f64>,
+    pub accuracy: Option<f64>,
+    pub trigger: Option<String>,
+    pub noise: Option<String>,
+    pub tradable: bool,
+    akimbo: bool,
+}
+
+fn kind(category: &str) -> Option<&'static str> {
+    Some(match category {
+        "LongGuns" => "Primary",
+        "Pistols" => "Secondary",
+        "Melee" => "Melee",
+        "SpaceGuns" => "Arch-guns",
+        "SpaceMelee" => "Arch-melee",
+        "SentinelWeapons" => "Companion weapons",
+        "SpecialItems" => "Exalted",
+        "OperatorAmps" => "Amps",
+        "DrifterMelee" => "Drifter melee",
+        _ => return None,
+    })
+}
+
+/// Reads one ExportWeapons entry. Modular parts (Zaw strikes, Kitgun chambers)
+/// have no `behaviours` and are skipped.
+pub fn parse(path: &str, v: &Value, name: String) -> Option<Weapon> {
+    if v.get("behaviours").is_none() || v.get("partType").is_some() || name.is_empty() {
+        return None;
+    }
+    let kind = kind(v["productCategory"].as_str()?)?;
+    let f = |key: &str| v[key].as_f64();
+    let breakdown = v["damagePerShot"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .enumerate()
+                .filter_map(|(i, x)| x.as_f64().filter(|&x| x > 0.0).map(|x| (i, x)))
+                .filter(|&(i, _)| i < DAMAGE_TYPES.len())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let damage = f("totalDamage").unwrap_or_else(|| breakdown.iter().map(|(_, x)| x).sum());
+    let parent = v["parentName"].as_str().unwrap_or("");
+    Some(Weapon {
+        path: path.to_owned(),
+        kind,
+        damage,
+        breakdown,
+        fire_rate: f("fireRate"),
+        crit_chance: f("criticalChance"),
+        crit_mult: f("criticalMultiplier"),
+        status: f("procChance"),
+        multishot: f("multishot"),
+        magazine: v["magazineSize"].as_u64(),
+        reload: f("reloadTime"),
+        mastery: v["masteryReq"].as_u64(),
+        max_rank: v["maxLevelCap"].as_u64().unwrap_or(30),
+        incarnon: NATIVE_INCARNON
+            .contains(&name.as_str())
+            .then_some(Incarnon::Native),
+        heavy_attack: f("heavyAttackDamage"),
+        slam: f("slamAttack"),
+        slide: f("slideAttack"),
+        range: f("range"),
+        accuracy: f("accuracy"),
+        trigger: v["trigger"].as_str().map(str::to_owned),
+        noise: v["noise"].as_str().map(str::to_owned),
+        tradable: v["tradable"].as_bool().unwrap_or(false),
+        akimbo: path.contains("/Akimbo/") || parent.contains("/Akimbo/"),
+        name,
+    })
+}
+
+/// The weapon a variant is based on: "MK1-Braton" and "Braton Prime" give "Braton".
+fn base_name(name: &str) -> &str {
+    let mut n = name;
+    for p in VARIANT_PREFIXES {
+        n = n.strip_prefix(p).unwrap_or(n);
+    }
+    for s in VARIANT_SUFFIXES {
+        n = n.strip_suffix(s).unwrap_or(n);
+    }
+    n
+}
+
+/// Marks the weapons an Incarnon Genesis fits. `genesis` holds the adapter
+/// names, such as "Braton Incarnon Genesis". Every variant of the base weapon
+/// takes it, except akimbo pistols, which count as a separate weapon.
+pub fn mark_genesis(weapons: &mut [Weapon], genesis: &[String]) {
+    let bases: HashSet<&str> = genesis
+        .iter()
+        .filter_map(|g| g.strip_suffix(" Incarnon Genesis"))
+        .collect();
+    for w in weapons {
+        let gun_or_melee = matches!(w.kind, "Primary" | "Secondary" | "Melee");
+        if w.incarnon.is_none() && gun_or_melee && !w.akimbo && bases.contains(base_name(&w.name)) {
+            w.incarnon = Some(Incarnon::Genesis);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn weapon(path: &str, name: &str, parent: &str) -> Weapon {
+        let v = json!({
+            "behaviours": [],
+            "productCategory": "Pistols",
+            "parentName": parent,
+            "damagePerShot": [10, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            "totalDamage": 30,
+        });
+        parse(path, &v, name.into()).unwrap()
+    }
+
+    #[test]
+    fn genesis_fits_variants_but_not_akimbo() {
+        let mut ws = vec![
+            weapon("/W/Furis", "Furis", "/Lotus/Weapons/Tenno/Pistol/X"),
+            weapon("/W/MK1Furis", "MK1-Furis", "/Lotus/Weapons/Tenno/Pistol/X"),
+            weapon("/W/DexFuris", "Dex Furis", "/Lotus/Weapons/Tenno/Akimbo/AkimboAutoPistols"),
+            weapon("/W/LatoV", "Lato Vandal", "/X"),
+            weapon("/W/KuvaLato", "Kuva Lato", "/X"),
+            weapon("/W/Laetum", "Laetum", "/X"),
+        ];
+        mark_genesis(&mut ws, &["Furis Incarnon Genesis".into(), "Lato Incarnon Genesis".into()]);
+        let got: Vec<_> = ws.iter().map(|w| w.incarnon).collect();
+        use Incarnon::*;
+        assert_eq!(got, [Some(Genesis), Some(Genesis), None, Some(Genesis), None, Some(Native)]);
+    }
+
+    #[test]
+    #[ignore = "needs item data"]
+    fn exported_weapons() {
+        let cat = crate::catalog::Catalog::load(false).unwrap();
+        let ws = cat.weapons();
+        let get = |n: &str| ws.iter().find(|w| w.name == n).unwrap_or_else(|| panic!("{n}"));
+        use Incarnon::*;
+        assert_eq!(get("Braton Vandal").incarnon, Some(Genesis));
+        assert_eq!(get("Dex Furis").incarnon, None);
+        assert_eq!(get("Laetum").incarnon, Some(Native));
+        assert_eq!(get("Kuva Bramma").max_rank, 40);
+        assert_eq!(get("Lato").breakdown, [(0, 10.0), (1, 10.0), (2, 20.0)]);
+        let genesis = ws.iter().filter(|w| w.incarnon == Some(Genesis)).count();
+        let natives = ws.iter().filter(|w| w.incarnon == Some(Native)).count();
+        let r40 = ws.iter().filter(|w| w.max_rank >= 40).count();
+        println!("weapons {}, genesis {genesis}, native {natives}, rank 40 {r40}", ws.len());
+        assert_eq!(natives, NATIVE_INCARNON.len());
+    }
+
+    #[test]
+    fn breakdown_keeps_nonzero_types() {
+        let w = weapon("/W/Lato", "Lato", "/X");
+        assert_eq!(w.breakdown, [(0, 10.0), (2, 20.0)]);
+        assert_eq!(w.damage, 30.0);
+        assert_eq!(w.max_rank, 30);
+    }
+}

@@ -6,6 +6,7 @@ mod relics_tab;
 mod rewards_panel;
 mod sets_tab;
 mod stats_tab;
+mod weapons_tab;
 mod widgets;
 
 use std::collections::HashMap;
@@ -47,16 +48,18 @@ enum Tab {
     Sets,
     Planner,
     Market,
+    Weapons,
     Stats,
 }
 
 impl Tab {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Inventory,
         Self::Relics,
         Self::Sets,
         Self::Planner,
         Self::Market,
+        Self::Weapons,
         Self::Stats,
     ];
 
@@ -67,6 +70,7 @@ impl Tab {
             Self::Sets => ("Prime sets", art::Icon::Layers),
             Self::Planner => ("Planner", art::Icon::Route),
             Self::Market => ("Market", art::Icon::Trend),
+            Self::Weapons => ("Weapons", art::Icon::Bolt),
             Self::Stats => ("Stats", art::Icon::Bars),
         }
     }
@@ -78,6 +82,7 @@ impl Tab {
             Self::Sets => widgets::RARE,
             Self::Planner => egui::Color32::from_rgb(151, 198, 250),
             Self::Market => market_tab::TINT,
+            Self::Weapons => weapons_tab::TINT,
         }
     }
 }
@@ -138,6 +143,7 @@ pub struct App {
     sets_tab: sets_tab::State,
     planner_tab: planner_tab::State,
     market_tab: market_tab::State,
+    weapons_tab: weapons_tab::State,
     history: Option<History>,
     history_loading: bool,
     /// Reward names mapped to their paths, set once the watcher runs.
@@ -173,6 +179,7 @@ impl App {
             sets_tab: Default::default(),
             planner_tab: Default::default(),
             market_tab: Default::default(),
+            weapons_tab: Default::default(),
             history: None,
             history_loading: false,
             reward_paths: None,
@@ -257,6 +264,7 @@ impl App {
                         Ok(c) => {
                             self.start_reward_watcher(&c, ctx);
                             self.catalog = Some(c);
+                            self.weapons_tab.dirty = true;
                             if self.raw.is_none() {
                                 self.load_saved(ctx);
                             }
@@ -506,7 +514,9 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(RichText::new("F5   Refresh").monospace().size(11.0).color(MUTED));
-                if self.tab != Tab::Stats && self.shared.model.is_some() {
+                let searchable = self.shared.model.is_some()
+                    || self.tab == Tab::Weapons && self.catalog.is_some();
+                if self.tab != Tab::Stats && searchable {
                     ui.separator();
                     ui.label(
                         RichText::new("Ctrl F   Search")
@@ -540,6 +550,7 @@ impl App {
                 ),
                 Tab::Planner => "Find the relics most likely to complete your Prime sets.".into(),
                 Tab::Market => self.market_summary(),
+                Tab::Weapons => self.weapons_summary(),
                 Tab::Stats => self
                     .inv
                     .as_ref()
@@ -551,12 +562,27 @@ impl App {
                     })
                     .unwrap_or_default(),
             }
-        } else if self.tab == Tab::Market {
-            self.market_summary()
         } else {
-            "Warframe inventory companion".into()
+            match self.tab {
+                Tab::Market => self.market_summary(),
+                Tab::Weapons => self.weapons_summary(),
+                _ => "Warframe inventory companion".into(),
+            }
         };
         self.banners.show(ui, self.tab, &summary);
+    }
+
+    fn weapons_summary(&self) -> String {
+        let Some(cat) = &self.catalog else {
+            return "Damage, fire rate, crit and status for every weapon".into();
+        };
+        let w = cat.weapons();
+        format!(
+            "{} weapons    /    {} with Incarnon    /    {} reach rank 40",
+            widgets::fmt_num(w.len() as u64),
+            w.iter().filter(|w| w.incarnon.is_some()).count(),
+            w.iter().filter(|w| w.max_rank >= 40).count()
+        )
     }
 
     fn market_summary(&self) -> String {
@@ -650,6 +676,12 @@ impl eframe::App for App {
             );
             return;
         }
+        // So does the Weapons tab, which reads the item data only.
+        if self.tab == Tab::Weapons {
+            self.weapons_tab
+                .show(ui, self.catalog.as_ref(), self.busy.is_some());
+            return;
+        }
         if self.shared.model.is_none() {
             egui::CentralPanel::default().show(ui, |ui| self.empty_state(ui));
             return;
@@ -660,7 +692,7 @@ impl eframe::App for App {
             Tab::Relics => self.relics_tab.show(ui, &mut self.shared),
             Tab::Sets => self.sets_tab.show(ui, &mut self.shared),
             Tab::Planner => self.planner_tab.show(ui, &mut self.shared),
-            Tab::Market => {}
+            Tab::Market | Tab::Weapons => {}
             Tab::Stats => {
                 if let (Some(inv), Some(model)) = (&self.inv, &self.shared.model) {
                     stats_tab::show(ui, &inv.summary, model);

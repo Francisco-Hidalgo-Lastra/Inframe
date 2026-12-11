@@ -8,6 +8,7 @@ mod probe;
 mod rewards;
 mod trends;
 mod ui;
+mod weapons;
 
 fn main() -> eframe::Result {
     // `inframe --dump <file>` fetches the inventory without opening a window.

@@ -2,16 +2,17 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, TextureHan
 
 use super::{Tab, widgets};
 
-pub struct Banners([TextureHandle; 6]);
+pub struct Banners([TextureHandle; 7]);
 
 impl Banners {
     pub fn load(ctx: &egui::Context) -> Self {
-        let images: [(&str, &[u8]); 6] = [
+        let images: [(&str, &[u8]); 7] = [
             ("inventory", include_bytes!("../../assets/art/inventory.jpg")),
             ("relics", include_bytes!("../../assets/art/relics.jpg")),
             ("sets", include_bytes!("../../assets/art/sets.jpg")),
             ("planner", include_bytes!("../../assets/art/planner.jpg")),
             ("market", include_bytes!("../../assets/art/market.jpg")),
+            ("weapons", include_bytes!("../../assets/art/weapons.jpg")),
             ("stats", include_bytes!("../../assets/art/stats.jpg")),
         ];
         Self(images.map(|(name, bytes)| {
@@ -47,6 +48,7 @@ impl Banners {
             Tab::Sets => ("OROKIN BLUEPRINTS", "Prime sets"),
             Tab::Planner => ("VOID FISSURES", "Relic planner"),
             Tab::Market => ("TRADE CHAT", "Market trends"),
+            Tab::Weapons => ("ARSENAL", "Weapon stats"),
             Tab::Stats => ("OPERATOR PROFILE", "Account overview"),
         };
         response.widget_info(|| {

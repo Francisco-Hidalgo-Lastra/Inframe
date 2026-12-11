@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use serde_json::{Map, Value};
 
+use crate::weapons::{self, Weapon};
+
 const BASE_URL: &str =
     "https://github.com/calamity-inc/warframe-public-export-plus/raw/refs/heads/senpai/";
 
@@ -169,6 +171,7 @@ pub struct Catalog {
     rewards: HashMap<String, Vec<Reward>>,
     ducats: HashMap<String, u64>,
     sets: Vec<SetDef>,
+    weapons: Vec<Weapon>,
 }
 
 pub fn cache_dir() -> PathBuf {
@@ -216,6 +219,8 @@ impl Catalog {
         let mut ducats = HashMap::new();
         let mut recipes = Map::new();
         let mut kinds: HashMap<String, &'static str> = HashMap::new();
+        let mut weapons = Vec::new();
+        let mut genesis = Vec::new();
 
         for &export in EXPORTS {
             let data = match load_file(export, refresh) {
@@ -276,6 +281,13 @@ impl Catalog {
                     Some(l) if export == "ExportArcanes" && !l.is_empty() => Some(l.len() as u64 - 1),
                     _ => None,
                 };
+                match export {
+                    "ExportWeapons" => weapons.extend(weapons::parse(path, v, name.clone())),
+                    "ExportResources" if path.contains("/IncarnonAdapters/") => {
+                        genesis.push(name.clone())
+                    }
+                    _ => {}
+                }
                 items.insert(key, ItemInfo { name, tradable, kind, max_rank });
             }
         }
@@ -308,6 +320,7 @@ impl Catalog {
 
         let rewards = load_rewards(&relics, refresh)?;
         let sets = prime_sets(&recipes, &ducats, &kinds);
+        weapons::mark_genesis(&mut weapons, &genesis);
 
         Ok(Self {
             items,
@@ -315,7 +328,12 @@ impl Catalog {
             rewards,
             ducats,
             sets,
+            weapons,
         })
+    }
+
+    pub fn weapons(&self) -> &[Weapon] {
+        &self.weapons
     }
 
     pub fn relic(&self, path: &str) -> Option<&RelicInfo> {
