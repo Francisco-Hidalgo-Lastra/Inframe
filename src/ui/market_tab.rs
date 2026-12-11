@@ -27,7 +27,6 @@ const SPARK_W: f32 = 58.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Card {
-    Flips,
     Sets,
     Rising,
     Falling,
@@ -36,8 +35,7 @@ enum Card {
 }
 
 impl Card {
-    const ALL: [Self; 6] = [
-        Self::Flips,
+    const ALL: [Self; 5] = [
         Self::Sets,
         Self::Rising,
         Self::Falling,
@@ -47,7 +45,6 @@ impl Card {
 
     fn title(self) -> &'static str {
         match self {
-            Self::Flips => "Buy low, sell high",
             Self::Sets => "Sets against parts",
             Self::Rising => "Rising",
             Self::Falling => "Falling",
@@ -58,7 +55,6 @@ impl Card {
 
     fn blurb(self) -> &'static str {
         match self {
-            Self::Flips => "Yesterday a buyer bid more than the lowest listing. Check the live orders first.",
             Self::Sets => "Sets that sell for more or less than their parts.",
             Self::Rising => "Average sale price of the last 3 days against a week before.",
             Self::Falling => "Average sale price of the last 3 days against a week before.",
@@ -69,7 +65,6 @@ impl Card {
 
     fn columns(self) -> &'static [&'static str] {
         match self {
-            Self::Flips => &["Buy", "Sell", "Margin", "Days"],
             Self::Sets => &["Set", "Parts", "Buy", "Gain"],
             Self::Rising | Self::Falling => &["Before", "Now", "Change"],
             Self::Mine => &["Owned", "Change", "Stack"],
@@ -78,12 +73,11 @@ impl Card {
     }
 
     fn sparkline(self) -> bool {
-        !matches!(self, Self::Flips | Self::Sets)
+        self != Self::Sets
     }
 
     fn empty(self) -> &'static str {
         match self {
-            Self::Flips => "No bids above the lowest listing",
             Self::Sets => "No priced sets match",
             Self::Rising => "Nothing rose",
             Self::Falling => "Nothing fell",
@@ -106,7 +100,7 @@ pub struct State {
     category: Option<Category>,
     /// Minimum mean sales per day over the last week.
     min_sales: u32,
-    lines: [Vec<Line>; 6],
+    lines: [Vec<Line>; 5],
     expanded: Option<Card>,
     /// Owned copies per history entry.
     owned: HashMap<usize, u64>,
@@ -193,26 +187,6 @@ impl State {
             self.category.is_none_or(|c| e.category == c) && widgets::matches(&e.title(), &self.search)
         };
         let keep = |e: &Entry| shown(e) && e.daily_sales() >= self.min_sales as f32;
-
-        let flips = trends::flips(h, keep)
-            .into_iter()
-            .map(|f| Line {
-                entry: f.entry,
-                cells: vec![
-                    (plat(f.buy), TEXT),
-                    (plat(f.sell), TEXT),
-                    (signed_plat(f.margin()), GOOD),
-                    (format!("{}/{}", f.days, trends::SPAN), MUTED),
-                ],
-                hint: format!(
-                    "Lowest listing {}, highest bid {}. A bid topped the lowest listing on {} of the last {} days.",
-                    plat(f.buy),
-                    plat(f.sell),
-                    f.days,
-                    trends::SPAN
-                ),
-            })
-            .collect();
 
         let deals = cat.map(|c| trends::set_deals(h, c, keep)).unwrap_or_default();
         self.set_parts = deals.iter().map(|d| (d.entry, d.parts.clone())).collect();
@@ -310,7 +284,6 @@ impl State {
             .collect();
 
         self.lines = [
-            flips,
             sets,
             change_lines(&rising),
             change_lines(&falling),
@@ -508,8 +481,7 @@ impl State {
             ui,
             &[
                 ("Sold for", price(e.price()), ACCENT),
-                ("Highest bid", price(e.last_bid()), TEXT),
-                ("Lowest listing", price(e.last_ask()), TEXT),
+                ("Sold yesterday", fmt_num(e.last_volume() as u64), TEXT),
             ],
         );
         ui.add_space(4.0);
@@ -836,8 +808,6 @@ fn history_chart(ui: &mut egui::Ui, h: &History, e: &Entry) {
             let price = |v: Option<f32>| v.map(plat).unwrap_or_else(|| "–".into());
             row(ui, "Sold for", price(e.median[d]));
             row(ui, "Sales", fmt_num(e.volume[d] as u64));
-            row(ui, "Highest bid", price(e.bid[d]));
-            row(ui, "Lowest listing", price(e.ask[d]));
         });
     } else {
         resp.widget_info(|| {

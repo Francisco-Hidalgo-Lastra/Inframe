@@ -40,12 +40,6 @@ struct DayRow {
     /// Completed sales.
     #[serde(default)]
     volume: u32,
-    /// Highest buy order seen that day.
-    #[serde(default)]
-    bid: Option<f32>,
-    /// Lowest sell order seen that day.
-    #[serde(default)]
-    ask: Option<f32>,
 }
 
 #[derive(Deserialize)]
@@ -61,16 +55,14 @@ struct RawStat {
     #[serde(default)]
     median: f64,
     #[serde(default)]
-    min_price: f64,
-    #[serde(default)]
-    max_price: f64,
-    #[serde(default)]
     cyan_stars: Option<u64>,
     #[serde(default)]
     amber_stars: Option<u64>,
 }
 
-/// Reduces one relics.run file to a row per item variant.
+/// Reduces one relics.run file to a row per item variant that sold. The
+/// file's buy and sell order statistics count orders from offline players
+/// too, so they are dropped.
 fn compact(raw: &[u8]) -> Result<Vec<DayRow>> {
     let dump: HashMap<String, Vec<RawStat>> =
         serde_json::from_slice(raw).context("price file is not valid")?;
@@ -80,25 +72,17 @@ fn compact(raw: &[u8]) -> Result<Vec<DayRow>> {
         if s.cyan_stars.unwrap_or(0) > 0 || s.amber_stars.unwrap_or(0) > 0 {
             continue;
         }
+        if s.order_type != "closed" {
+            continue;
+        }
         let key = (s.item_id.clone(), s.mod_rank, s.subtype.clone());
-        let row = rows.entry(key).or_insert_with(|| DayRow {
+        rows.entry(key).or_insert_with(|| DayRow {
             id: s.item_id,
             rank: s.mod_rank,
             subtype: s.subtype,
-            median: None,
-            volume: 0,
-            bid: None,
-            ask: None,
+            median: Some(s.median as f32),
+            volume: s.volume as u32,
         });
-        match s.order_type.as_str() {
-            "closed" if row.median.is_none() => {
-                row.median = Some(s.median as f32);
-                row.volume = s.volume as u32;
-            }
-            "buy" if row.bid.is_none() => row.bid = Some(s.max_price as f32),
-            "sell" if row.ask.is_none() => row.ask = Some(s.min_price as f32),
-            _ => {}
-        }
     }
     Ok(rows.into_values().collect())
 }
@@ -121,8 +105,77 @@ fn load_day(agent: &ureq::Agent, date: &str) -> Result<Option<Vec<DayRow>>> {
         },
     };
     let rows = compact(&raw)?;
-    std::fs::write(&path, serde_json::to_vec(&rows)?)?;
+    // Write under another name first, so a reader never sees half a file.
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_vec(&rows)?)?;
+    std::fs::rename(&tmp, &path)?;
     Ok(Some(rows))
+}
+
+/// The last `DAYS` days, ending yesterday, oldest first.
+fn window() -> Vec<String> {
+    let today = market::today();
+    (1..=DAYS as i64)
+        .rev()
+        .map(|back| market::civil_date(today - back))
+        .collect()
+}
+
+/// The compact rows of each date that has a file, four downloads at a time.
+/// Each day's full file is about 4 MB.
+fn load_days(dates: &[String]) -> Result<HashMap<String, Vec<DayRow>>> {
+    std::fs::create_dir_all(history_dir())?;
+    let (tx, rx) = channel();
+    std::thread::scope(|s| {
+        for chunk in dates.chunks(dates.len().div_ceil(4).max(1)) {
+            let tx = tx.clone();
+            s.spawn(move || {
+                let agent = market::agent();
+                for date in chunk {
+                    let _ = tx.send((date.clone(), load_day(&agent, date)));
+                }
+            });
+        }
+    });
+    drop(tx);
+    let mut days = HashMap::new();
+    for (date, res) in rx {
+        if let Some(rows) = res.with_context(|| format!("price history of {date}"))? {
+            days.insert(date, rows);
+        }
+    }
+    clean_old_days(dates);
+    Ok(days)
+}
+
+/// Item variant as the price book keys it: item id, rank, subtype.
+pub type VariantId = (String, Option<u64>, Option<String>);
+
+/// The most recent day an item variant sold on.
+#[derive(Clone, Copy, Debug)]
+pub struct LastSale {
+    pub median: f32,
+    /// Days between that day and yesterday.
+    pub days_ago: u32,
+}
+
+/// The last day with completed sales of every item variant over the last
+/// `DAYS` days.
+pub fn last_sales() -> Result<HashMap<VariantId, LastSale>> {
+    let dates = window();
+    let days = load_days(&dates)?;
+    let mut out = HashMap::new();
+    for (days_ago, date) in dates.iter().rev().enumerate() {
+        for row in days.get(date).into_iter().flatten() {
+            let Some(median) = row.median else { continue };
+            out.entry((row.id.clone(), row.rank, row.subtype.clone()))
+                .or_insert(LastSale {
+                    median,
+                    days_ago: days_ago as u32,
+                });
+        }
+    }
+    Ok(out)
 }
 
 /// Subtypes as warframe.market spells them. Unknown ones are skipped, since
@@ -159,8 +212,6 @@ pub struct Entry {
     /// One value per day of `History::dates`, oldest first.
     pub median: Vec<Option<f32>>,
     pub volume: Vec<u32>,
-    pub bid: Vec<Option<f32>>,
-    pub ask: Vec<Option<f32>>,
 }
 
 impl Entry {
@@ -174,14 +225,9 @@ impl Entry {
         }
     }
 
-    fn last(&self) -> usize {
-        self.median.len().saturating_sub(1)
-    }
-
-    /// What it sold for on the last day, or failing that the cheapest listing.
+    /// What it sold for on the last day with sales.
     pub fn price(&self) -> Option<f32> {
-        let d = self.last();
-        self.median.get(d).copied().flatten().or(self.ask.get(d).copied().flatten())
+        self.median.iter().rev().find_map(|&m| m)
     }
 
     pub fn last_volume(&self) -> u32 {
@@ -193,14 +239,6 @@ impl Entry {
         let n = self.volume.len();
         let days = &self.volume[n.saturating_sub(SPAN)..];
         days.iter().sum::<u32>() as f32 / days.len().max(1) as f32
-    }
-
-    pub fn last_bid(&self) -> Option<f32> {
-        self.bid.last().copied().flatten()
-    }
-
-    pub fn last_ask(&self) -> Option<f32> {
-        self.ask.last().copied().flatten()
     }
 
     /// Sales-weighted mean of the daily medians over `days`, and the sales.
@@ -317,7 +355,6 @@ impl History {
     /// Loads the cached days and downloads the missing ones. Run it after
     /// `PriceBook::load`, which fetches the item list this reads.
     pub fn load() -> Result<Self> {
-        std::fs::create_dir_all(history_dir())?;
         let items: Value = serde_json::from_slice(
             &std::fs::read(market::cache_dir().join("items.json"))
                 .context("no warframe.market item list")?,
@@ -345,32 +382,8 @@ impl History {
             );
         }
 
-        // Four downloads at a time; each day's file is about 4 MB.
-        let today = market::today();
-        let dates: Vec<String> = (1..=DAYS as i64)
-            .rev()
-            .map(|back| market::civil_date(today - back))
-            .collect();
-        let (tx, rx) = channel();
-        std::thread::scope(|s| {
-            for chunk in dates.chunks(DAYS.div_ceil(4)) {
-                let tx = tx.clone();
-                s.spawn(move || {
-                    let agent = market::agent();
-                    for date in chunk {
-                        let _ = tx.send((date.clone(), load_day(&agent, date)));
-                    }
-                });
-            }
-        });
-        drop(tx);
-        let mut days: HashMap<String, Vec<DayRow>> = HashMap::new();
-        for (date, res) in rx {
-            if let Some(rows) = res.with_context(|| format!("price history of {date}"))? {
-                days.insert(date, rows);
-            }
-        }
-        clean_old_days(&dates);
+        let dates = window();
+        let days = load_days(&dates)?;
 
         // The newest file can be missing in the first hours after midnight UTC.
         let dates: Vec<String> = dates.into_iter().filter(|d| days.contains_key(d)).collect();
@@ -403,16 +416,12 @@ impl History {
                         max_rank: m.max_rank,
                         median: vec![None; n],
                         volume: vec![0; n],
-                        bid: vec![None; n],
-                        ask: vec![None; n],
                     });
                     out.entries.len() - 1
                 });
                 let e = &mut out.entries[i];
                 e.median[day] = row.median;
                 e.volume[day] = row.volume;
-                e.bid[day] = row.bid;
-                e.ask[day] = row.ask;
             }
         }
         for (i, e) in out.entries.iter().enumerate() {
@@ -451,64 +460,6 @@ fn clean_old_days(keep: &[String]) {
             let _ = std::fs::remove_file(e.path());
         }
     }
-}
-
-/// An item whose highest bid was above its lowest listing: buy from the
-/// seller, sell to the buyer.
-pub struct Flip {
-    pub entry: usize,
-    pub buy: f32,
-    pub sell: f32,
-    /// Of the last `SPAN` days, how many had a bid above the lowest listing.
-    pub days: usize,
-}
-
-impl Flip {
-    pub fn margin(&self) -> f32 {
-        self.sell - self.buy
-    }
-}
-
-/// Items whose last day had a bid above the lowest listing, by margin.
-/// These are daily extremes, not orders that stood at the same moment.
-pub fn flips(h: &History, keep: impl Fn(&Entry) -> bool) -> Vec<Flip> {
-    let mut out: Vec<Flip> = h
-        .entries
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| keep(e))
-        .filter_map(|(i, e)| {
-            let (buy, sell) = (e.last_ask()?, e.last_bid()?);
-            // A margin under 2p, or under 5% of the price, isn't worth a trade.
-            if sell - buy < 2.0 || sell < buy * 1.05 {
-                return None;
-            }
-            // A listing under half the sold price, or a bid over twice it, is
-            // most likely a typo or a wrong rank, gone before anyone could
-            // trade. Without sales in the last week there is no price to check.
-            let n = e.median.len();
-            let (m, _) = e.mean(n.saturating_sub(SPAN)..n)?;
-            if buy < m * 0.5 || sell > m * 2.0 {
-                return None;
-            }
-            let n = e.bid.len();
-            let days = (n.saturating_sub(SPAN)..n)
-                .filter(|&d| matches!((e.bid[d], e.ask[d]), (Some(b), Some(a)) if b > a))
-                .count();
-            Some(Flip {
-                entry: i,
-                buy,
-                sell,
-                days,
-            })
-        })
-        .collect();
-    out.sort_by(|a, b| {
-        (b.margin() * b.days as f32)
-            .total_cmp(&(a.margin() * a.days as f32))
-            .then(b.margin().total_cmp(&a.margin()))
-    });
-    out
 }
 
 /// Price changes over `SPAN` days, biggest rise first. Items under 5p are
@@ -619,7 +570,6 @@ mod tests {
     use super::*;
 
     fn entry(median: &[Option<f32>], volume: &[u32]) -> Entry {
-        let n = median.len();
         Entry {
             key: MarketKey {
                 slug: "x".into(),
@@ -632,8 +582,6 @@ mod tests {
             max_rank: None,
             median: median.to_vec(),
             volume: volume.to_vec(),
-            bid: vec![None; n],
-            ask: vec![None; n],
         }
     }
 
@@ -677,11 +625,6 @@ mod tests {
     fn saved_history() {
         let h = History::load().unwrap();
         println!("days {:?}, entries {}", h.dates, h.entries.len());
-        let keep = |e: &Entry| e.last_volume() >= 3;
-        for f in flips(&h, keep).iter().take(10) {
-            let e = &h.entries[f.entry];
-            println!("flip {} buy {} sell {} days {} sold {}", e.title(), f.buy, f.sell, f.days, e.last_volume());
-        }
         let m = movers(&h, |e| e.daily_sales() >= 3.0);
         for (i, c) in m.iter().take(6).chain(m.iter().rev().take(6)) {
             println!("move {} {:.0} -> {:.0} ({:+.0}%) sales {}", h.entries[*i].title(), c.before, c.now, c.ratio() * 100.0, c.sales);

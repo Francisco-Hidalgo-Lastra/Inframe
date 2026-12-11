@@ -2,16 +2,18 @@
 //!
 //! Table prices come from relics.run, which publishes warframe.market's
 //! statistics for every item once a day in one file. That avoids thousands of
-//! rate-limited requests. The cheapest current sellers of one item come from the
-//! warframe.market API, on demand.
+//! rate-limited requests. Only completed sales count: the file's listing and
+//! bid statistics include players who are offline. The cheapest sellers online
+//! now come from the warframe.market API, on demand.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
 use serde_json::Value;
+
+use crate::trends::{self, VariantId};
 
 const ITEMS_URL: &str = "https://api.warframe.market/v2/items";
 const DUMP_URL: &str = "https://relics.run/history/price_history_";
@@ -88,41 +90,21 @@ pub struct MarketItem {
     pub vaulted: bool,
 }
 
-#[derive(Deserialize)]
-struct RawStat {
-    item_id: String,
-    order_type: String,
-    #[serde(default)]
-    mod_rank: Option<u64>,
-    #[serde(default)]
-    subtype: Option<String>,
-    #[serde(default)]
-    volume: f64,
-    #[serde(default)]
-    median: f64,
-    #[serde(default)]
-    min_price: f64,
-    #[serde(default)]
-    cyan_stars: Option<u64>,
-    #[serde(default)]
-    amber_stars: Option<u64>,
-}
-
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Price {
-    /// Median of yesterday's completed trades.
+    /// Median of the completed trades on the last day the item sold, within
+    /// the last two weeks.
     pub sold_median: Option<f64>,
-    pub sold_volume: u64,
-    /// Lowest sell order seen yesterday.
-    pub sell_min: Option<f64>,
+    /// Days between that day and yesterday.
+    pub days_ago: u32,
 }
 
 impl Price {
-    /// The single number shown in tables: what the item sold for, or failing
-    /// that, the cheapest listing. The listing median is no fallback: it is
-    /// weighted by quantity, so one seller with thousands of copies skews it.
+    /// The single number shown in tables: what the item last sold for.
+    /// Listings are no fallback, since most of them come from players who
+    /// are offline.
     pub fn value(&self) -> Option<f64> {
-        self.sold_median.or(self.sell_min)
+        self.sold_median
     }
 }
 
@@ -130,7 +112,7 @@ impl Price {
 #[derive(Default)]
 pub struct PriceBook {
     by_path: HashMap<String, MarketItem>,
-    stats: HashMap<(String, Option<u64>, Option<String>), Price>,
+    stats: HashMap<VariantId, Price>,
 }
 
 impl PriceBook {
@@ -173,46 +155,17 @@ impl PriceBook {
             );
         }
 
-        // Yesterday's dump appears some time after midnight UTC, so walk back.
-        let mut found = None;
-        for back in 1..=4 {
-            let date = civil_date(today() - back);
-            let path = cache_dir().join(format!("prices-{date}.json"));
-            if path.exists() {
-                found = Some((date, path));
-                break;
-            }
-            if let Some(bytes) = download(&agent, &dump_url(&date))? {
-                std::fs::write(&path, bytes)?;
-                found = Some((date, path));
-                break;
-            }
-        }
-        let (date, path) = found.context("no recent price file on relics.run")?;
-        clean_old_dumps(&date);
-
-        let dump: HashMap<String, Vec<RawStat>> =
-            serde_json::from_slice(&std::fs::read(&path)?).context("price file is not valid")?;
-        let mut stats: HashMap<(String, Option<u64>, Option<String>), Price> = HashMap::new();
-        for s in dump.into_values().flatten() {
-            // Ayatan sculptures list socketed variants too; keep the empty ones.
-            if s.cyan_stars.unwrap_or(0) > 0 || s.amber_stars.unwrap_or(0) > 0 {
-                continue;
-            }
-            let p = stats
-                .entry((s.item_id, s.mod_rank, s.subtype))
-                .or_default();
-            match s.order_type.as_str() {
-                "closed" if p.sold_median.is_none() => {
-                    p.sold_median = Some(s.median);
-                    p.sold_volume = s.volume as u64;
-                }
-                "sell" if p.sell_min.is_none() => {
-                    p.sell_min = Some(s.min_price);
-                }
-                _ => {}
-            }
-        }
+        let stats = trends::last_sales()?
+            .into_iter()
+            .map(|(k, sale)| {
+                let price = Price {
+                    sold_median: Some(f64::from(sale.median)),
+                    days_ago: sale.days_ago,
+                };
+                (k, price)
+            })
+            .collect();
+        clean_old_dumps();
         Ok(Self {
             by_path,
             stats,
@@ -240,11 +193,12 @@ impl PriceBook {
     }
 }
 
-fn clean_old_dumps(keep: &str) {
+/// Removes the full daily files earlier versions kept. The price history
+/// holds what is needed from them.
+fn clean_old_dumps() {
     let Ok(entries) = std::fs::read_dir(cache_dir()) else { return };
     for e in entries.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        if name.starts_with("prices-") && name != format!("prices-{keep}.json") {
+        if e.file_name().to_string_lossy().starts_with("prices-") {
             let _ = std::fs::remove_file(e.path());
         }
     }

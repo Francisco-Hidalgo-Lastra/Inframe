@@ -283,6 +283,18 @@ pub fn item_details(ui: &mut egui::Ui, item: &Item, shared: &mut Shared) {
         if let Some(total) = item.total_value() {
             ui.label(RichText::new(format!("Stack value   {}", fmt_plat(total))).color(MUTED));
         }
+        match item.price {
+            Some(p) if p.days_ago == 1 => {
+                ui.label(RichText::new("Last sold 2 days ago").color(MUTED));
+            }
+            Some(p) if p.days_ago > 1 => {
+                ui.label(RichText::new(format!("Last sold {} days ago", p.days_ago + 1)).color(MUTED));
+            }
+            None if item.market.is_some() && !shared.prices_loading => {
+                ui.label(RichText::new("Nothing sold in the last two weeks").color(MUTED));
+            }
+            _ => {}
+        }
     } else {
         ui.label(RichText::new(format!("{} owned", fmt_num(row.count))).color(MUTED));
         chip(ui, "Not tradable", MUTED);

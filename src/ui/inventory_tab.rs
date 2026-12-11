@@ -319,7 +319,7 @@ impl State {
                     resort |= widgets::sort_header(ui, "Price", Sort::Price, s, d, true);
                 })
                 .1
-                .on_hover_text("Median sale price yesterday on warframe.market, per item. When nothing sold, the cheapest listing.");
+                .on_hover_text("Median sale price on warframe.market, per item, from the last day with sales in the past two weeks.");
                 h.col(|ui| resort |= widgets::sort_header(ui, "Total", Sort::Total, s, d, true));
             })
             .body(|body| {
