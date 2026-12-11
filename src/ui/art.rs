@@ -2,14 +2,15 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, TextureHan
 
 use super::{Tab, widgets};
 
-pub struct Banners([TextureHandle; 6]);
+pub struct Banners([TextureHandle; 7]);
 
 impl Banners {
     pub fn load(ctx: &egui::Context) -> Self {
-        let images: [(&str, &[u8]); 6] = [
+        let images: [(&str, &[u8]); 7] = [
             ("inventory", include_bytes!("../../assets/art/inventory.jpg")),
             ("relics", include_bytes!("../../assets/art/relics.jpg")),
             ("sets", include_bytes!("../../assets/art/sets.jpg")),
+            ("world", include_bytes!("../../assets/art/world.jpg")),
             ("market", include_bytes!("../../assets/art/market.jpg")),
             ("weapons", include_bytes!("../../assets/art/weapons.jpg")),
             ("stats", include_bytes!("../../assets/art/stats.jpg")),
@@ -45,6 +46,7 @@ impl Banners {
             Tab::Inventory => ("EQUIPMENT ARCHIVE", "Inventory manifest"),
             Tab::Relics => ("VOID ARTIFACTS", "Relic collection"),
             Tab::Sets => ("OROKIN BLUEPRINTS", "Prime sets"),
+            Tab::World => ("VOID FISSURES", "World state"),
             Tab::Market => ("TRADE CHAT", "Market trends"),
             Tab::Weapons => ("ARSENAL", "Weapon stats"),
             Tab::Stats => ("OPERATOR PROFILE", "Account overview"),
@@ -90,6 +92,7 @@ pub enum Icon {
     Box,
     Relic,
     Layers,
+    Planet,
     Bars,
     Grid,
     Bolt,
@@ -158,6 +161,19 @@ pub fn icon(p: &egui::Painter, center: Pos2, size: f32, kind: Icon, color: Color
             path(&[(1., 7.), (10., 2.), (19., 7.), (10., 12.), (1., 7.)]);
             path(&[(2., 11.), (10., 16.), (18., 11.)]);
             path(&[(4., 15.), (10., 19.), (16., 15.)]);
+        }
+        Icon::Planet => {
+            p.circle_stroke(point(10., 10.), size * 0.3, stroke);
+            // A tilted ring around the planet.
+            let ring: Vec<(f32, f32)> = (0..=24)
+                .map(|i| {
+                    let a = i as f32 / 24.0 * std::f32::consts::TAU;
+                    let (x, y) = (9.5 * a.cos(), 3.0 * a.sin());
+                    let (s, c) = (-0.35f32).sin_cos();
+                    (10. + x * c - y * s, 10. + x * s + y * c)
+                })
+                .collect();
+            path(&ring);
         }
         Icon::Bars => {
             for (x, y) in [(4., 12.), (10., 7.), (16., 2.)] {

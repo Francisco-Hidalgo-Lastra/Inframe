@@ -8,6 +8,7 @@ mod sets_tab;
 mod stats_tab;
 mod weapons_tab;
 mod widgets;
+mod world_tab;
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -24,6 +25,7 @@ use crate::market::{self, LiveOrders, PriceBook};
 use crate::model::{MarketKey, Model};
 use crate::rewards;
 use crate::trends::History;
+use crate::world::{self, World};
 use widgets::{ACCENT, BAD, MUTED};
 
 enum Job {
@@ -33,6 +35,7 @@ enum Job {
     Orders(MarketKey, Result<LiveOrders, String>),
     Reward(rewards::Event),
     History(Result<History, String>),
+    World(Result<(Arc<world::Names>, World), String>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -46,16 +49,18 @@ enum Tab {
     Inventory,
     Relics,
     Sets,
+    World,
     Market,
     Weapons,
     Stats,
 }
 
 impl Tab {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Inventory,
         Self::Relics,
         Self::Sets,
+        Self::World,
         Self::Market,
         Self::Weapons,
         Self::Stats,
@@ -66,6 +71,7 @@ impl Tab {
             Self::Inventory => ("Inventory", art::Icon::Box),
             Self::Relics => ("Relics", art::Icon::Relic),
             Self::Sets => ("Prime sets", art::Icon::Layers),
+            Self::World => ("World", art::Icon::Planet),
             Self::Market => ("Market", art::Icon::Trend),
             Self::Weapons => ("Weapons", art::Icon::Bolt),
             Self::Stats => ("Stats", art::Icon::Bars),
@@ -79,6 +85,7 @@ impl Tab {
             Self::Sets => widgets::RARE,
             Self::Market => market_tab::TINT,
             Self::Weapons => weapons_tab::TINT,
+            Self::World => world_tab::TINT,
         }
     }
 }
@@ -136,6 +143,14 @@ pub struct App {
     sets_tab: sets_tab::State,
     market_tab: market_tab::State,
     weapons_tab: weapons_tab::State,
+    world_tab: world_tab::State,
+    /// The last world state, the names it was parsed with, and when it
+    /// was fetched.
+    world: Option<World>,
+    world_names: Option<Arc<world::Names>>,
+    world_at: Option<Instant>,
+    world_loading: bool,
+    world_error: Option<String>,
     history: Option<History>,
     history_loading: bool,
     /// Reward names mapped to their paths, set once the watcher runs.
@@ -172,6 +187,12 @@ impl App {
             sets_tab: Default::default(),
             market_tab: Default::default(),
             weapons_tab: Default::default(),
+            world_tab: Default::default(),
+            world: None,
+            world_names: None,
+            world_at: None,
+            world_loading: false,
+            world_error: None,
             history: None,
             history_loading: false,
             reward_paths: None,
@@ -221,9 +242,35 @@ impl App {
         });
     }
 
+    /// Downloads the world state. The node names load once, with the first
+    /// download.
+    fn load_world(&mut self, ctx: &egui::Context) {
+        if self.world_loading {
+            return;
+        }
+        self.world_loading = true;
+        self.world_at = Some(Instant::now());
+        let names = self.world_names.clone();
+        self.spawn(ctx, move || {
+            let res = (|| {
+                let names = match names {
+                    Some(n) => n,
+                    None => Arc::new(world::Names::load(false)?),
+                };
+                let world = World::fetch(&names)?;
+                anyhow::Ok((names, world))
+            })();
+            Job::World(res.map_err(|e| format!("{e:#}")))
+        });
+    }
+
     /// Reads the inventory from the game and reloads prices, both the daily
-    /// price file and the live orders shown in detail panels.
+    /// price file and the live orders shown in detail panels. On the World
+    /// tab it reloads the world state too.
     fn refresh(&mut self, ctx: &egui::Context) {
+        if self.tab == Tab::World {
+            self.load_world(ctx);
+        }
         self.fetch(ctx);
         self.shared.live.clear();
         if !self.shared.prices_loading {
@@ -303,6 +350,17 @@ impl App {
                             self.market_tab.dirty = true;
                         }
                         Err(e) => self.error = Some(format!("Price history: {e}")),
+                    }
+                }
+                Job::World(res) => {
+                    self.world_loading = false;
+                    match res {
+                        Ok((names, w)) => {
+                            self.world_names = Some(names);
+                            self.world = Some(w);
+                            self.world_error = None;
+                        }
+                        Err(e) => self.world_error = Some(format!("World state: {e}")),
                     }
                 }
                 Job::Reward(event) => {
@@ -438,6 +496,8 @@ impl App {
                 ui.menu_button("•••", |ui| {
                     if ui.button("Update item names").clicked() {
                         self.load_catalog(true, &ctx);
+                        // The world tab reads node names again with its next download.
+                        self.world_names = None;
                         ui.close();
                     }
                     if ui.button("Update prices").clicked() {
@@ -506,7 +566,8 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(RichText::new("F5   Refresh").monospace().size(11.0).color(MUTED));
                 let searchable = self.shared.model.is_some()
-                    || self.tab == Tab::Weapons && self.catalog.is_some();
+                    || self.tab == Tab::Weapons && self.catalog.is_some()
+                    || self.tab == Tab::World && self.world.is_some();
                 if self.tab != Tab::Stats && searchable {
                     ui.separator();
                     ui.label(
@@ -539,6 +600,7 @@ impl App {
                     fmt_num(m.sets.len() as u64),
                     fmt_num(m.sets.iter().map(|s| s.complete).sum())
                 ),
+                Tab::World => self.world_summary(),
                 Tab::Market => self.market_summary(),
                 Tab::Weapons => self.weapons_summary(),
                 Tab::Stats => self
@@ -556,6 +618,7 @@ impl App {
             match self.tab {
                 Tab::Market => self.market_summary(),
                 Tab::Weapons => self.weapons_summary(),
+                Tab::World => self.world_summary(),
                 _ => "Warframe inventory companion".into(),
             }
         };
@@ -572,6 +635,29 @@ impl App {
             widgets::fmt_num(w.len() as u64),
             w.iter().filter(|w| w.incarnon.is_some()).count(),
             w.iter().filter(|w| w.max_rank >= 40).count()
+        )
+    }
+
+    fn world_summary(&self) -> String {
+        let Some(w) = &self.world else {
+            return if self.world_loading {
+                "Downloading the world state".into()
+            } else {
+                "Void fissures, sorties and Baro Ki'Teer".into()
+            };
+        };
+        let now = world::now_ms();
+        let count = |kind| {
+            w.fissures
+                .iter()
+                .filter(|f| f.kind == kind && f.expiry > now)
+                .count()
+        };
+        format!(
+            "{} fissures open    /    {} Steel Path    /    {} void storms",
+            count(world::FissureKind::Normal),
+            count(world::FissureKind::SteelPath),
+            count(world::FissureKind::Storm)
         )
     }
 
@@ -666,6 +752,27 @@ impl eframe::App for App {
             );
             return;
         }
+        // Nor does the World tab. It downloads the world state when opened
+        // and again every two minutes while it stays open.
+        if self.tab == Tab::World {
+            let stale = self
+                .world_at
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(120));
+            if stale {
+                self.load_world(&ctx);
+            }
+            self.world_tab.show(
+                ui,
+                world_tab::Input {
+                    world: self.world.as_ref(),
+                    loading: self.world_loading,
+                    error: self.world_error.as_deref(),
+                    catalog: self.catalog.as_ref(),
+                    model: self.shared.model.as_ref(),
+                },
+            );
+            return;
+        }
         // So does the Weapons tab, which reads the item data only.
         if self.tab == Tab::Weapons {
             self.weapons_tab
@@ -681,7 +788,7 @@ impl eframe::App for App {
             Tab::Inventory => self.inventory_tab.show(ui, &mut self.shared),
             Tab::Relics => self.relics_tab.show(ui, &mut self.shared),
             Tab::Sets => self.sets_tab.show(ui, &mut self.shared),
-            Tab::Market | Tab::Weapons => {}
+            Tab::World | Tab::Market | Tab::Weapons => {}
             Tab::Stats => {
                 if let (Some(inv), Some(model)) = (&self.inv, &self.shared.model) {
                     stats_tab::show(ui, &inv.summary, model);

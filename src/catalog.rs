@@ -32,7 +32,7 @@ const EXPORTS: &[&str] = &[
     "ExportAvionics",
 ];
 
-const DICT: &str = "dict.en";
+pub const DICT: &str = "dict.en";
 
 #[derive(Clone, Debug, Default)]
 pub struct ItemInfo {
@@ -194,7 +194,7 @@ pub fn fetch(url: &str) -> Result<Vec<u8>> {
 }
 
 /// Loads one export file from the cache, downloading it when missing or when `refresh` is set.
-fn load_file(name: &str, refresh: bool) -> Result<Map<String, Value>> {
+pub fn load_file(name: &str, refresh: bool) -> Result<Map<String, Value>> {
     let path = cache_dir().join(format!("{name}.json"));
     if refresh || !path.exists() {
         let bytes = fetch(&format!("{BASE_URL}{name}.json"))?;
@@ -540,7 +540,7 @@ fn load_rewards(
 }
 
 /// Drops markup tags such as "<ARCHWING> " that the game turns into icons.
-fn strip_tags(s: &str) -> String {
+pub fn strip_tags(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(open) = rest.find('<') {
