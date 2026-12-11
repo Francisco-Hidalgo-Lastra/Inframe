@@ -2,6 +2,7 @@ use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
 
 use super::widgets::{self, ACCENT, BAD, GOOD, MUTED, ROW_H, fmt_num, fmt_plat};
+use super::icons::{self, Icons};
 use super::{Live, Shared};
 use crate::market;
 use crate::market::Order;
@@ -180,10 +181,11 @@ impl State {
         if let Some(k) = &key {
             shared.request_orders(k);
         }
-        let Some(model) = shared.model.as_ref() else {
+        let Shared { model, live, icons, .. } = shared;
+        let Some(model) = model.as_ref() else {
             return;
         };
-        let live = key.as_ref().and_then(|k| shared.orders(k));
+        let live = key.as_ref().and_then(|k| live.get(k));
 
         egui::Panel::left("set-list")
             .resizable(true)
@@ -196,7 +198,7 @@ impl State {
             .frame(widgets::central_frame())
             .show(ui, |ui| match self.selected.and_then(|i| model.sets.get(i)) {
                 Some(s) => {
-                    egui::ScrollArea::vertical().show(ui, |ui| details(ui, s, model, live));
+                    egui::ScrollArea::vertical().show(ui, |ui| details(ui, s, model, live, icons));
                 }
                 None => {
                     ui.add_space(60.0);
@@ -354,7 +356,7 @@ impl State {
     }
 }
 
-fn details(ui: &mut egui::Ui, s: &PrimeSet, model: &Model, live: Option<&Live>) {
+fn details(ui: &mut egui::Ui, s: &PrimeSet, model: &Model, live: Option<&Live>, icons: &mut Icons) {
     widgets::eyebrow(ui, s.kind);
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(format!("{} Set", s.name)).font(widgets::display_font(29.0)));
@@ -368,6 +370,9 @@ fn details(ui: &mut egui::Ui, s: &PrimeSet, model: &Model, live: Option<&Live>) 
             ui.hyperlink_to("warframe.market", market::item_url(slug));
         }
     });
+    if let Some(path) = &s.icon {
+        icons::card(ui, icons, path, &s.name, 340.0);
+    }
     widgets::metrics(
         ui,
         &[
@@ -547,6 +552,7 @@ mod tests {
             price: None,
             slug: None,
             vaulted: false,
+            icon: None,
         }
     }
 

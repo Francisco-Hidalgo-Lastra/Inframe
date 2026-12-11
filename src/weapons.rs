@@ -85,6 +85,8 @@ pub struct Weapon {
     pub trigger: Option<String>,
     pub noise: Option<String>,
     pub tradable: bool,
+    /// Game path of the store icon, such as "/Lotus/Interface/Icons/....png".
+    pub icon: Option<String>,
     akimbo: bool,
 }
 
@@ -101,6 +103,18 @@ fn kind(category: &str) -> Option<&'static str> {
         "DrifterMelee" => "Drifter melee",
         _ => return None,
     })
+}
+
+impl Weapon {
+    /// Expected damage per second while firing, before mods: damage per shot
+    /// times multishot times fire rate, scaled by the average crit bonus.
+    /// It ignores reloads and status effects. Crit chance above 100% gives
+    /// higher crit tiers, and the average still grows linearly with it.
+    pub fn dps(&self) -> Option<f64> {
+        let rate = self.fire_rate.filter(|&r| r > 0.0)?;
+        let crit = 1.0 + self.crit_chance.unwrap_or(0.0) * (self.crit_mult.unwrap_or(1.0) - 1.0);
+        Some(self.damage * self.multishot.unwrap_or(1.0) * rate * crit)
+    }
 }
 
 /// Reads one ExportWeapons entry. Modular parts (Zaw strikes, Kitgun chambers)
@@ -148,6 +162,7 @@ pub fn parse(path: &str, v: &Value, name: String) -> Option<Weapon> {
         trigger: v["trigger"].as_str().map(str::to_owned),
         noise: v["noise"].as_str().map(str::to_owned),
         tradable: v["tradable"].as_bool().unwrap_or(false),
+        icon: v["icon"].as_str().map(str::to_owned),
         akimbo: path.contains("/Akimbo/") || parent.contains("/Akimbo/"),
         name,
     })
@@ -230,6 +245,18 @@ mod tests {
         let r40 = ws.iter().filter(|w| w.max_rank >= 40).count();
         println!("weapons {}, genesis {genesis}, native {natives}, rank 40 {r40}", ws.len());
         assert_eq!(natives, NATIVE_INCARNON.len());
+    }
+
+    #[test]
+    fn dps_counts_multishot_and_average_crit() {
+        let mut w = weapon("/W/Lato", "Lato", "/X");
+        assert_eq!(w.dps(), None);
+        w.fire_rate = Some(2.0);
+        w.multishot = Some(3.0);
+        w.crit_chance = Some(0.5);
+        w.crit_mult = Some(3.0);
+        // 30 damage, 3 pellets, 2 shots a second, crits add 50% of 2x on average.
+        assert_eq!(w.dps(), Some(360.0));
     }
 
     #[test]

@@ -5,6 +5,7 @@ use egui_extras::{Column, TableBuilder};
 
 use super::widgets::{self, MUTED, ROW_H, fmt_num};
 use super::art;
+use super::icons::{self, Icons};
 use crate::catalog::Catalog;
 use crate::weapons::{DAMAGE_TYPES, Incarnon, Weapon};
 
@@ -28,6 +29,7 @@ enum Sort {
     Name,
     Kind,
     Damage,
+    Dps,
     FireRate,
     Crit,
     CritMult,
@@ -142,6 +144,7 @@ impl State {
                 Sort::Name => Ordering::Equal,
                 Sort::Kind => kind_order(a.kind).cmp(&kind_order(b.kind)),
                 Sort::Damage => a.damage.total_cmp(&b.damage),
+                Sort::Dps => cmp_opt(a.dps(), b.dps()),
                 Sort::FireRate => cmp_opt(a.fire_rate, b.fire_rate),
                 Sort::Crit => cmp_opt(a.crit_chance, b.crit_chance),
                 Sort::CritMult => cmp_opt(a.crit_mult, b.crit_mult),
@@ -162,7 +165,13 @@ impl State {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, catalog: Option<&Catalog>, loading: bool) {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        catalog: Option<&Catalog>,
+        loading: bool,
+        icons: &mut Icons,
+    ) {
         let Some(cat) = catalog else {
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.add_space((ui.available_height() * 0.24).max(12.0));
@@ -215,7 +224,7 @@ impl State {
                             }
                         });
                     });
-                    egui::ScrollArea::vertical().show(ui, |ui| details(ui, w));
+                    egui::ScrollArea::vertical().show(ui, |ui| details(ui, w, icons));
                 });
         }
 
@@ -343,6 +352,7 @@ impl State {
         let cols: Vec<Col> = [
             col("Type", Sort::Kind, 120.0, "", true),
             col("Damage", Sort::Damage, 76.0, "Base damage per shot, or per hit for melee, before mods.", false),
+            col("DPS", Sort::Dps, 76.0, "Estimated damage per second before mods: damage × multishot × rate, with the average crit bonus. Ignores reloads and status.", false),
             col("Rate", Sort::FireRate, 64.0, "Shots per second. For melee, attack speed.", false),
             col("Crit", Sort::Crit, 64.0, "Critical chance.", false),
             col("Crit ×", Sort::CritMult, 62.0, "Critical damage multiplier.", false),
@@ -400,6 +410,7 @@ impl State {
                                 ui.label(RichText::new(w.kind).size(13.0).color(MUTED));
                             }
                             Sort::Damage => right(ui, RichText::new(num(w.damage, 1)).color(TINT)),
+                            Sort::Dps => right(ui, RichText::new(opt(w.dps(), 0, ""))),
                             Sort::FireRate => right(ui, RichText::new(opt(w.fire_rate, 2, ""))),
                             Sort::Crit => right(ui, RichText::new(pct(w.crit_chance))),
                             Sort::CritMult => right(ui, RichText::new(opt(w.crit_mult, 2, "×"))),
@@ -445,9 +456,12 @@ fn kind_order(kind: &str) -> usize {
 }
 
 /// Right-hand panel for one weapon: damage by type and the full stat list.
-fn details(ui: &mut egui::Ui, w: &Weapon) {
+fn details(ui: &mut egui::Ui, w: &Weapon, icons: &mut Icons) {
     widgets::eyebrow(ui, w.kind);
     widgets::heading(ui, &w.name);
+    if let Some(path) = &w.icon {
+        icons::card(ui, icons, path, &w.name, f32::INFINITY);
+    }
     ui.horizontal_wrapped(|ui| {
         if let Some(i) = w.incarnon {
             widgets::chip(ui, &format!("Incarnon: {}", i.label()), widgets::GOOD);
@@ -511,6 +525,7 @@ fn details(ui: &mut egui::Ui, w: &Weapon) {
     let mut rows: Vec<(&str, String)> = vec![
         (if melee { "Attack speed" } else { "Fire rate" }, opt(w.fire_rate, 3, "")),
         ("Crit multiplier", opt(w.crit_mult, 2, "×")),
+        ("Estimated DPS", opt(w.dps(), 0, "")),
     ];
     let mut add = |label: &'static str, value: Option<String>| {
         if let Some(v) = value {

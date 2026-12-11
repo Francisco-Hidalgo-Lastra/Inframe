@@ -105,6 +105,8 @@ pub struct PrimeSet {
     pub price: Option<Price>,
     pub slug: Option<String>,
     pub vaulted: bool,
+    /// Game path of the finished item's picture.
+    pub icon: Option<String>,
 }
 
 impl PrimeSet {
@@ -309,8 +311,10 @@ fn prime_sets(
         }
         let complete = parts.iter().map(|p| p.owned / p.needed.max(1)).min().unwrap_or(0);
         let mitem = prices.and_then(|p| p.item(&def.result));
+        let info = cat.get(&def.result);
         out.push(PrimeSet {
-            name: cat.get(&def.result).name,
+            name: info.name,
+            icon: info.icon,
             kind: def.kind,
             parts,
             complete,

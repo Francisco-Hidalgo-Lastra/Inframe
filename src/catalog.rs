@@ -42,6 +42,8 @@ pub struct ItemInfo {
     pub kind: Option<&'static str>,
     /// Highest rank of an arcane, from the length of its stat table.
     pub max_rank: Option<u64>,
+    /// Game path of the item's picture, such as "/Lotus/Interface/Icons/....png".
+    pub icon: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -181,7 +183,7 @@ pub fn cache_dir() -> PathBuf {
         .join("export")
 }
 
-fn fetch(url: &str) -> Result<Vec<u8>> {
+pub fn fetch(url: &str) -> Result<Vec<u8>> {
     let mut resp = ureq::get(url).call().with_context(|| format!("GET {url}"))?;
     let bytes = resp
         .body_mut()
@@ -288,7 +290,8 @@ impl Catalog {
                     }
                     _ => {}
                 }
-                items.insert(key, ItemInfo { name, tradable, kind, max_rank });
+                let icon = v["icon"].as_str().map(str::to_owned);
+                items.insert(key, ItemInfo { name, tradable, kind, max_rank, icon });
             }
         }
 
@@ -314,6 +317,7 @@ impl Catalog {
                     // Prime blueprints carry a ducat value; they are prime parts too.
                     kind: ducat_value.map(|_| "Prime parts"),
                     max_rank: None,
+                    icon: None,
                 },
             );
         }

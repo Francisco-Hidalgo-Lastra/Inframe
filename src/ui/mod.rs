@@ -1,4 +1,5 @@
 mod art;
+mod icons;
 mod inventory_tab;
 mod market_tab;
 mod planner_tab;
@@ -100,6 +101,7 @@ pub struct Shared {
     live: HashMap<MarketKey, Live>,
     /// The item whose live orders the detail panel wants, and since when.
     wanted: Option<(MarketKey, Instant)>,
+    pub icons: icons::Icons,
 }
 
 impl Shared {
@@ -112,15 +114,11 @@ impl Shared {
     }
 
     /// Like `want_orders`, without borrowing the result, for callers that
-    /// read the model at the same time. Read the answer with `orders`.
+    /// read the model at the same time. The answer lands in `live`.
     pub fn request_orders(&mut self, key: &MarketKey) {
         if !self.live.contains_key(key) && self.wanted.as_ref().is_none_or(|(k, _)| k != key) {
             self.wanted = Some((key.clone(), Instant::now()));
         }
-    }
-
-    pub fn orders(&self, key: &MarketKey) -> Option<&Live> {
-        self.live.get(key)
     }
 }
 
@@ -167,6 +165,7 @@ impl App {
                 prices_loading: false,
                 live: HashMap::new(),
                 wanted: None,
+                icons: Default::default(),
             },
             busy: None,
             error: None,
@@ -679,7 +678,7 @@ impl eframe::App for App {
         // So does the Weapons tab, which reads the item data only.
         if self.tab == Tab::Weapons {
             self.weapons_tab
-                .show(ui, self.catalog.as_ref(), self.busy.is_some());
+                .show(ui, self.catalog.as_ref(), self.busy.is_some(), &mut self.shared.icons);
             return;
         }
         if self.shared.model.is_none() {
