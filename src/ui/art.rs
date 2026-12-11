@@ -2,15 +2,14 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, TextureHan
 
 use super::{Tab, widgets};
 
-pub struct Banners([TextureHandle; 7]);
+pub struct Banners([TextureHandle; 6]);
 
 impl Banners {
     pub fn load(ctx: &egui::Context) -> Self {
-        let images: [(&str, &[u8]); 7] = [
+        let images: [(&str, &[u8]); 6] = [
             ("inventory", include_bytes!("../../assets/art/inventory.jpg")),
             ("relics", include_bytes!("../../assets/art/relics.jpg")),
             ("sets", include_bytes!("../../assets/art/sets.jpg")),
-            ("planner", include_bytes!("../../assets/art/planner.jpg")),
             ("market", include_bytes!("../../assets/art/market.jpg")),
             ("weapons", include_bytes!("../../assets/art/weapons.jpg")),
             ("stats", include_bytes!("../../assets/art/stats.jpg")),
@@ -46,7 +45,6 @@ impl Banners {
             Tab::Inventory => ("EQUIPMENT ARCHIVE", "Inventory manifest"),
             Tab::Relics => ("VOID ARTIFACTS", "Relic collection"),
             Tab::Sets => ("OROKIN BLUEPRINTS", "Prime sets"),
-            Tab::Planner => ("VOID FISSURES", "Relic planner"),
             Tab::Market => ("TRADE CHAT", "Market trends"),
             Tab::Weapons => ("ARSENAL", "Weapon stats"),
             Tab::Stats => ("OPERATOR PROFILE", "Account overview"),
@@ -92,7 +90,6 @@ pub enum Icon {
     Box,
     Relic,
     Layers,
-    Route,
     Bars,
     Grid,
     Bolt,
@@ -161,12 +158,6 @@ pub fn icon(p: &egui::Painter, center: Pos2, size: f32, kind: Icon, color: Color
             path(&[(1., 7.), (10., 2.), (19., 7.), (10., 12.), (1., 7.)]);
             path(&[(2., 11.), (10., 16.), (18., 11.)]);
             path(&[(4., 15.), (10., 19.), (16., 15.)]);
-        }
-        Icon::Route => {
-            path(&[(4., 15.), (11., 15.), (11., 5.), (16., 5.)]);
-            for (x, y) in [(4., 15.), (16., 5.)] {
-                p.circle_filled(point(x, y), size * 0.14, color);
-            }
         }
         Icon::Bars => {
             for (x, y) in [(4., 12.), (10., 7.), (16., 2.)] {

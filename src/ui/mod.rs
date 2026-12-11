@@ -2,7 +2,6 @@ mod art;
 mod icons;
 mod inventory_tab;
 mod market_tab;
-mod planner_tab;
 mod relics_tab;
 mod rewards_panel;
 mod sets_tab;
@@ -47,18 +46,16 @@ enum Tab {
     Inventory,
     Relics,
     Sets,
-    Planner,
     Market,
     Weapons,
     Stats,
 }
 
 impl Tab {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 6] = [
         Self::Inventory,
         Self::Relics,
         Self::Sets,
-        Self::Planner,
         Self::Market,
         Self::Weapons,
         Self::Stats,
@@ -69,7 +66,6 @@ impl Tab {
             Self::Inventory => ("Inventory", art::Icon::Box),
             Self::Relics => ("Relics", art::Icon::Relic),
             Self::Sets => ("Prime sets", art::Icon::Layers),
-            Self::Planner => ("Planner", art::Icon::Route),
             Self::Market => ("Market", art::Icon::Trend),
             Self::Weapons => ("Weapons", art::Icon::Bolt),
             Self::Stats => ("Stats", art::Icon::Bars),
@@ -81,7 +77,6 @@ impl Tab {
             Self::Inventory | Self::Stats => ACCENT,
             Self::Relics => widgets::GOOD,
             Self::Sets => widgets::RARE,
-            Self::Planner => egui::Color32::from_rgb(151, 198, 250),
             Self::Market => market_tab::TINT,
             Self::Weapons => weapons_tab::TINT,
         }
@@ -139,7 +134,6 @@ pub struct App {
     inventory_tab: inventory_tab::State,
     relics_tab: relics_tab::State,
     sets_tab: sets_tab::State,
-    planner_tab: planner_tab::State,
     market_tab: market_tab::State,
     weapons_tab: weapons_tab::State,
     history: Option<History>,
@@ -176,7 +170,6 @@ impl App {
             inventory_tab: Default::default(),
             relics_tab: Default::default(),
             sets_tab: Default::default(),
-            planner_tab: Default::default(),
             market_tab: Default::default(),
             weapons_tab: Default::default(),
             history: None,
@@ -372,7 +365,6 @@ impl App {
             self.inventory_tab.dirty = true;
             self.relics_tab.dirty = true;
             self.sets_tab.dirty = true;
-            self.planner_tab.dirty = true;
             self.market_tab.dirty = true;
         }
     }
@@ -547,7 +539,6 @@ impl App {
                     fmt_num(m.sets.len() as u64),
                     fmt_num(m.sets.iter().map(|s| s.complete).sum())
                 ),
-                Tab::Planner => "Find the relics most likely to complete your Prime sets.".into(),
                 Tab::Market => self.market_summary(),
                 Tab::Weapons => self.weapons_summary(),
                 Tab::Stats => self
@@ -690,7 +681,6 @@ impl eframe::App for App {
             Tab::Inventory => self.inventory_tab.show(ui, &mut self.shared),
             Tab::Relics => self.relics_tab.show(ui, &mut self.shared),
             Tab::Sets => self.sets_tab.show(ui, &mut self.shared),
-            Tab::Planner => self.planner_tab.show(ui, &mut self.shared),
             Tab::Market | Tab::Weapons => {}
             Tab::Stats => {
                 if let (Some(inv), Some(model)) = (&self.inv, &self.shared.model) {
