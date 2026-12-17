@@ -95,7 +95,7 @@ pub fn run() -> Result<()> {
         ),
     ]);
     loop {
-        if memory::find_game_pid() != Some(pid) {
+        if !memory::is_game_pid(pid) {
             println!("Warframe closed");
             return Ok(());
         }

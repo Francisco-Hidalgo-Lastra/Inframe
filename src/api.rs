@@ -6,6 +6,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
+use crate::bincache;
 use crate::memory::{self, Credentials};
 
 const HOSTS: &[&str] = &["https://api.warframe.com", "https://mobile.warframe.com"];
@@ -33,15 +34,24 @@ fn request(agent: &ureq::Agent, creds: &Credentials) -> Result<Vec<u8>> {
         match agent.get(&url).call() {
             Ok(mut resp) => {
                 let status = resp.status().as_u16();
-                let body = resp
-                    .body_mut()
-                    .with_config()
-                    .limit(64 << 20)
-                    .read_to_vec()?;
-                if status == 200 && body.first() == Some(&b'{') {
-                    return Ok(body);
+                if status == 200 {
+                    let body = resp
+                        .body_mut()
+                        .with_config()
+                        .limit(64 << 20)
+                        .read_to_vec()?;
+                    if body.first() == Some(&b'{') {
+                        return Ok(body);
+                    }
+                    // The server answered 200 with a non-JSON rejection (stale session);
+                    // failing over to mobile.warframe.com won't authorise the same nonce.
+                    return Err(anyhow::anyhow!("{host} rejected the session"));
                 }
                 last_err = Some(anyhow::anyhow!("{host} answered {status}"));
+                // Only fail over on 5xx server errors; 4xx rejections apply to both hosts.
+                if (400..500).contains(&status) {
+                    break;
+                }
             }
             Err(e) => last_err = Some(e.into()),
         }
@@ -66,14 +76,15 @@ impl Default for Fetcher {
 
 impl Fetcher {
     /// Fetches the inventory from the game servers and saves it to disk.
-    pub fn fetch(&mut self) -> Result<Value> {
+    pub fn fetch_bytes(&mut self) -> Result<Vec<u8>> {
         let pid = memory::find_game_pid().context("Warframe is not running")?;
 
         if let Some((cached_pid, creds)) = &self.cached
             && *cached_pid == pid
             && let Ok(body) = request(&self.agent, creds)
         {
-            return save(&body);
+            save_bytes(&body)?;
+            return Ok(body);
         }
         self.cached = None;
 
@@ -83,7 +94,8 @@ impl Fetcher {
             match request(&self.agent, &creds) {
                 Ok(body) => {
                     self.cached = Some((pid, creds));
-                    return save(&body);
+                    save_bytes(&body)?;
+                    return Ok(body);
                 }
                 Err(e) => last_err = Some(e),
             }
@@ -93,20 +105,23 @@ impl Fetcher {
             None => bail!("no session found in game memory"),
         }
     }
-}
 
-fn save(body: &[u8]) -> Result<Value> {
-    let json: Value = serde_json::from_slice(body).context("inventory is not valid JSON")?;
-    let path = saved_inventory_path();
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+    /// Fetches the inventory from the game servers as parsed JSON.
+    pub fn fetch(&mut self) -> Result<Value> {
+        let body = self.fetch_bytes()?;
+        serde_json::from_slice(&body).context("inventory is not valid JSON")
     }
-    std::fs::write(&path, body).with_context(|| format!("write {}", path.display()))?;
-    Ok(json)
 }
 
-pub fn load_saved() -> Result<Value> {
+fn save_bytes(body: &[u8]) -> Result<()> {
+    // Validate JSON syntax before overwriting the saved copy on disk.
+    serde_json::from_slice::<serde::de::IgnoredAny>(body).context("inventory is not valid JSON")?;
     let path = saved_inventory_path();
-    let bytes = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
-    Ok(serde_json::from_slice(&bytes)?)
+    bincache::write_atomic(&path, body);
+    Ok(())
+}
+
+pub fn load_saved_bytes() -> Result<Vec<u8>> {
+    let path = saved_inventory_path();
+    std::fs::read(&path).with_context(|| format!("read {}", path.display()))
 }

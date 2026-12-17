@@ -3,7 +3,7 @@ use std::cmp::Ordering;
 use eframe::egui::{self, Color32, RichText};
 use egui_extras::{Column, TableBuilder};
 
-use super::widgets::{self, MUTED, ROW_H, fmt_num};
+use super::widgets::{self, MUTED, ROW_H, SearchQuery, cmp_ignore_case, fmt_num};
 use super::art;
 use super::icons::{self, Icons};
 use crate::catalog::Catalog;
@@ -52,8 +52,12 @@ pub struct State {
     descending: bool,
     /// Path of the weapon in the detail panel.
     selected: Option<String>,
+    /// Cached index into `Catalog::weapons` for `selected`.
+    selected_idx: Option<usize>,
     /// Indices into `Catalog::weapons`.
     view: Vec<usize>,
+    /// Cached sidebar counts `(kind, label, count)` rebuilt only on dirty.
+    kind_counts: Vec<(Option<&'static str>, &'static str, usize)>,
 }
 
 impl Default for State {
@@ -67,7 +71,9 @@ impl Default for State {
             sort: Sort::Name,
             descending: false,
             selected: None,
+            selected_idx: None,
             view: Vec::new(),
+            kind_counts: Vec::new(),
         }
     }
 }
@@ -129,16 +135,44 @@ fn damage_color(i: usize) -> Color32 {
 impl State {
     fn rebuild(&mut self, weapons: &[Weapon]) {
         self.dirty = false;
-        self.view = (0..weapons.len())
-            .filter(|&i| {
-                let w = &weapons[i];
-                self.kind.is_none_or(|k| k == w.kind)
-                    && (!self.incarnon_only || w.incarnon.is_some())
-                    && (!self.rank40_only || w.max_rank >= 40)
-                    && widgets::matches(&w.name, &self.search)
-            })
-            .collect();
-        self.view.sort_by(|&ai, &bi| {
+
+        // Compute all sidebar kind counts in a single pass instead of 10 scans per frame.
+        let mut per_kind = [0usize; 9];
+        let mut total = 0usize;
+        for w in weapons {
+            if (!self.incarnon_only || w.incarnon.is_some())
+                && (!self.rank40_only || w.max_rank >= 40)
+            {
+                total += 1;
+                let k = kind_order(w.kind);
+                if k < per_kind.len() {
+                    per_kind[k] += 1;
+                }
+            }
+        }
+        self.kind_counts.clear();
+        self.kind_counts.push((None, "All weapons", total));
+        for (idx, &k) in KINDS.iter().enumerate() {
+            let n = per_kind[idx];
+            if n > 0 {
+                self.kind_counts.push((Some(k), k, n));
+            }
+        }
+        self.selected_idx = self
+            .selected
+            .as_deref()
+            .and_then(|p| weapons.iter().position(|w| w.path == p));
+
+        let query = SearchQuery::new(&self.search);
+        self.view.clear();
+        self.view.extend((0..weapons.len()).filter(|&i| {
+            let w = &weapons[i];
+            self.kind.is_none_or(|k| k == w.kind)
+                && (!self.incarnon_only || w.incarnon.is_some())
+                && (!self.rank40_only || w.max_rank >= 40)
+                && query.matches(&w.name)
+        }));
+        self.view.sort_unstable_by(|&ai, &bi| {
             let (a, b) = (&weapons[ai], &weapons[bi]);
             let ord = match self.sort {
                 Sort::Name => Ordering::Equal,
@@ -157,7 +191,7 @@ impl State {
                 Sort::Incarnon => incarnon_rank(a).cmp(&incarnon_rank(b)),
             };
             let ord = if self.descending { ord.reverse() } else { ord };
-            ord.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            ord.then_with(|| cmp_ignore_case(&a.name, &b.name))
                 .then_with(|| a.path.cmp(&b.path))
         });
         if self.sort == Sort::Name && self.descending {
@@ -194,10 +228,7 @@ impl State {
             self.rebuild(weapons);
         }
 
-        let selected = self
-            .selected
-            .as_ref()
-            .and_then(|p| weapons.iter().find(|w| &w.path == p));
+        let selected = self.selected_idx.and_then(|i| weapons.get(i));
         let compact = selected.is_some() && ui.available_width() < 1260.0;
         if !compact {
             egui::Panel::left("weapon-kinds")
@@ -206,7 +237,7 @@ impl State {
                 .frame(widgets::side_frame())
                 .show(ui, |ui| {
                     widgets::heading(ui, "Weapon types");
-                    self.filters(ui, weapons);
+                    self.filters(ui);
                 });
         }
         if let Some(w) = selected {
@@ -216,46 +247,40 @@ impl State {
                 .size_range(240.0..=380.0)
                 .frame(widgets::side_frame())
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::eyebrow(ui, "Weapon details");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("✕").on_hover_text("Close").clicked() {
-                                self.selected = None;
-                            }
-                        });
-                    });
+                    if widgets::inspector_header(ui, "Weapon details") {
+                        self.selected = None;
+                        self.selected_idx = None;
+                    }
                     egui::ScrollArea::vertical().show(ui, |ui| details(ui, w, icons));
                 });
         }
 
-        egui::CentralPanel::default()
-            .frame(widgets::central_frame())
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(self.kind.unwrap_or("All weapons"))
-                            .font(widgets::display_font(23.0)),
-                    );
-                    widgets::chip(ui, &fmt_num(self.view.len() as u64), MUTED);
-                    if compact {
-                        ui.menu_button("Filters", |ui| {
-                            ui.set_min_width(190.0);
-                            self.filters(ui, weapons);
-                        });
-                    }
-                });
-                self.dirty |= widgets::search_box(
-                    ui,
-                    &mut self.search,
-                    "Search weapons",
-                    ui.available_width().min(480.0),
+        widgets::workspace(ui, 1350.0, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(self.kind.unwrap_or("All weapons"))
+                        .font(widgets::display_font(23.0)),
                 );
-                ui.add_space(4.0);
-                self.table(ui, weapons);
+                widgets::chip(ui, &fmt_num(self.view.len() as u64), MUTED);
+                if compact {
+                    ui.menu_button("Filters", |ui| {
+                        ui.set_min_width(190.0);
+                        self.filters(ui);
+                    });
+                }
             });
+            self.dirty |= widgets::search_box(
+                ui,
+                &mut self.search,
+                "Search weapons",
+                ui.available_width().min(480.0),
+            );
+            ui.add_space(4.0);
+            self.table(ui, weapons);
+        });
     }
 
-    fn filters(&mut self, ui: &mut egui::Ui, weapons: &[Weapon]) {
+    fn filters(&mut self, ui: &mut egui::Ui) {
         self.dirty |= ui
             .checkbox(&mut self.incarnon_only, "Only Incarnon")
             .on_hover_text("Weapons with a built-in Incarnon form, or one an Incarnon Genesis unlocks.")
@@ -266,25 +291,9 @@ impl State {
             .changed();
         ui.add_space(6.0);
         ui.separator();
-        let count = |kind: Option<&str>| {
-            weapons
-                .iter()
-                .filter(|w| {
-                    kind.is_none_or(|k| k == w.kind)
-                        && (!self.incarnon_only || w.incarnon.is_some())
-                        && (!self.rank40_only || w.max_rank >= 40)
-                })
-                .count()
-        };
-        let mut entries = vec![(None, "All weapons", count(None))];
-        for &k in KINDS {
-            let n = count(Some(k));
-            if n > 0 {
-                entries.push((Some(k), k, n));
-            }
-        }
+        let mut clicked_kind: Option<Option<&'static str>> = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
-            for (kind, label, n) in entries {
+            for &(kind, label, n) in &self.kind_counts {
                 let active = self.kind == kind;
                 let resp = ui.add_sized(
                     [ui.available_width(), 26.0],
@@ -322,11 +331,14 @@ impl State {
                     MUTED,
                 );
                 if resp.clicked() {
-                    self.kind = kind;
-                    self.dirty = true;
+                    clicked_kind = Some(kind);
                 }
             }
         });
+        if let Some(kind) = clicked_kind {
+            self.kind = kind;
+            self.dirty = true;
+        }
     }
 
     fn table(&mut self, ui: &mut egui::Ui, weapons: &[Weapon]) {
@@ -336,7 +348,7 @@ impl State {
             return;
         }
         // Narrow windows drop the columns the detail panel also shows.
-        let wide = ui.available_width() >= 1000.0;
+        let available = ui.available_width();
         ui.style_mut().interaction.selectable_labels = false;
         let mut resort = false;
         let mut clicked = None;
@@ -348,39 +360,46 @@ impl State {
             hint: &'static str,
             wide_only: bool,
         }
-        let col = |label, sort, width, hint, wide_only| Col { label, sort, width, hint, wide_only };
-        let cols: Vec<Col> = [
-            col("Type", Sort::Kind, 120.0, "", true),
-            col("Damage", Sort::Damage, 76.0, "Base damage per shot, or per hit for melee, before mods.", false),
-            col("DPS", Sort::Dps, 76.0, "Estimated damage per second before mods: damage × multishot × rate, with the average crit bonus, averaged over firing the magazine and reloading. Ignores status.", false),
-            col("Rate", Sort::FireRate, 64.0, "Shots per second. For melee, attack speed.", false),
-            col("Crit", Sort::Crit, 64.0, "Critical chance.", false),
-            col("Crit ×", Sort::CritMult, 62.0, "Critical damage multiplier.", false),
-            col("Status", Sort::Status, 66.0, "Status chance.", false),
-            col("Multi", Sort::Multishot, 56.0, "Multishot: projectiles per shot.", true),
-            col("Mag", Sort::Magazine, 56.0, "Magazine size.", true),
-            col("Reload", Sort::Reload, 64.0, "Reload time in seconds.", true),
-            col("MR", Sort::Mastery, 44.0, "Mastery rank needed to use it.", true),
-            col("Max rank", Sort::MaxRank, 76.0, "Highest rank the weapon levels to.", false),
-            col("Incarnon", Sort::Incarnon, 84.0, "Built in, or unlocked with an Incarnon Genesis.", false),
-        ]
-        .into_iter()
-        .filter(|c| wide || !c.wide_only)
-        .collect();
-
+        const ALL_COLS: [Col; 13] = [
+            Col { label: "Type", sort: Sort::Kind, width: 120.0, hint: "", wide_only: true },
+            Col { label: "Damage", sort: Sort::Damage, width: 76.0, hint: "Base damage per shot, or per hit for melee, before mods.", wide_only: false },
+            Col { label: "DPS", sort: Sort::Dps, width: 76.0, hint: "Estimated damage per second before mods: damage × multishot × rate, with the average crit bonus, averaged over firing the magazine and reloading. Ignores status.", wide_only: false },
+            Col { label: "Rate", sort: Sort::FireRate, width: 64.0, hint: "Shots per second. For melee, attack speed.", wide_only: false },
+            Col { label: "Crit", sort: Sort::Crit, width: 64.0, hint: "Critical chance.", wide_only: false },
+            Col { label: "Crit ×", sort: Sort::CritMult, width: 62.0, hint: "Critical damage multiplier.", wide_only: false },
+            Col { label: "Status", sort: Sort::Status, width: 66.0, hint: "Status chance.", wide_only: false },
+            Col { label: "Multi", sort: Sort::Multishot, width: 56.0, hint: "Multishot: projectiles per shot.", wide_only: true },
+            Col { label: "Mag", sort: Sort::Magazine, width: 56.0, hint: "Magazine size.", wide_only: true },
+            Col { label: "Reload", sort: Sort::Reload, width: 64.0, hint: "Reload time in seconds.", wide_only: true },
+            Col { label: "MR", sort: Sort::Mastery, width: 44.0, hint: "Mastery rank needed to use it.", wide_only: true },
+            Col { label: "Max rank", sort: Sort::MaxRank, width: 76.0, hint: "Highest rank the weapon levels to.", wide_only: false },
+            Col { label: "Incarnon", sort: Sort::Incarnon, width: 84.0, hint: "Built in, or unlocked with an Incarnon Genesis.", wide_only: false },
+        ];
+        // Reserve room for the name and cell padding before adding secondary stats.
+        let visible = |c: &&Col| {
+            if available >= 1250.0 {
+                true
+            } else if available >= 830.0 {
+                !c.wide_only
+            } else if available >= 590.0 {
+                matches!(c.sort, Sort::Damage | Sort::Dps | Sort::Crit | Sort::Status | Sort::Incarnon)
+            } else {
+                matches!(c.sort, Sort::Damage | Sort::Dps | Sort::Crit)
+            }
+        };
         let mut table = TableBuilder::new(ui)
             .striped(true)
             .sense(egui::Sense::click())
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
             .column(Column::remainder().at_least(130.0).clip(true));
-        for c in &cols {
+        for c in ALL_COLS.iter().filter(visible) {
             table = table.column(Column::exact(c.width));
         }
         table
             .header(ROW_H, |mut h| {
                 let (s, d) = (&mut self.sort, &mut self.descending);
                 h.col(|ui| resort |= widgets::sort_header(ui, "Name", Sort::Name, s, d, false));
-                for c in &cols {
+                for c in ALL_COLS.iter().filter(visible) {
                     // Text columns read left to right; numbers line up on the right.
                     let numeric = !matches!(c.sort, Sort::Kind | Sort::Incarnon);
                     let resp = h
@@ -395,7 +414,7 @@ impl State {
                 body.rows(34.0, self.view.len(), |mut row| {
                     let idx = self.view[row.index()];
                     let w = &weapons[idx];
-                    row.set_selected(self.selected.as_deref() == Some(&w.path));
+                    row.set_selected(self.selected_idx == Some(idx));
                     row.col(|ui| {
                         ui.add(egui::Label::new(&w.name).truncate()).on_hover_text(&w.name);
                     });
@@ -404,7 +423,7 @@ impl State {
                             ui.label(text.monospace());
                         });
                     };
-                    for c in &cols {
+                    for c in ALL_COLS.iter().filter(visible) {
                         row.col(|ui| match c.sort {
                             Sort::Kind => {
                                 ui.label(RichText::new(w.kind).size(13.0).color(MUTED));
@@ -438,12 +457,18 @@ impl State {
                         });
                     }
                     if row.response().clicked() {
-                        clicked = Some(w.path.clone());
+                        clicked = Some((idx, w.path.clone()));
                     }
                 });
             });
-        if let Some(p) = clicked {
-            self.selected = if self.selected.as_ref() == Some(&p) { None } else { Some(p) };
+        if let Some((idx, p)) = clicked {
+            if self.selected_idx == Some(idx) {
+                self.selected = None;
+                self.selected_idx = None;
+            } else {
+                self.selected = Some(p);
+                self.selected_idx = Some(idx);
+            }
         }
         if resort {
             self.dirty = true;

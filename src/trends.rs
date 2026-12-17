@@ -4,16 +4,20 @@
 //! `DAYS` of them, reduced to the numbers the Market tab uses, so the tab can
 //! show prices over time without one warframe.market request per item.
 
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::fmt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 
+use ahash::AHashMap;
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde::Deserialize;
+use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
 
-use crate::market;
-use crate::model::MarketKey;
+use crate::bincache;
+use crate::market::{self, Price};
+use crate::model::{MarketKey, MarketKeyRef};
 
 /// Days of history kept, ending yesterday.
 pub const DAYS: usize = 14;
@@ -22,78 +26,299 @@ const WINDOW: usize = 3;
 /// Days between the two windows of a price change.
 pub const SPAN: usize = 7;
 
+const DAY_MAGIC: &[u8; 4] = b"IFDR";
+const DAY_VERSION: u32 = 2;
+
 fn history_dir() -> PathBuf {
     market::cache_dir().join("history")
 }
 
+/// Subtypes as warframe.market spells them. Unknown ones are skipped, since
+/// `MarketKey` holds static strings.
+pub(crate) const SUBTYPES: [&str; 15] = [
+    "intact",
+    "exceptional",
+    "flawless",
+    "radiant",
+    "blueprint",
+    "crafted",
+    "small",
+    "medium",
+    "large",
+    "basic",
+    "adorned",
+    "magnificent",
+    "revealed",
+    "unrevealed",
+    "fortified",
+];
+
+pub(crate) fn subtype_code(s: Option<&str>) -> Option<u8> {
+    match s {
+        None => Some(0),
+        Some(s) => SUBTYPES.iter().position(|&k| k == s).map(|i| (i + 1) as u8),
+    }
+}
+
+pub(crate) fn subtype_from_code(code: u8) -> Option<Option<&'static str>> {
+    match code {
+        0 => Some(None),
+        c if (c as usize) <= SUBTYPES.len() => Some(Some(SUBTYPES[c as usize - 1])),
+        _ => None,
+    }
+}
+
 /// One item variant on one day, as stored in the compact daily files.
-#[derive(Serialize, Deserialize)]
-struct DayRow {
+pub(crate) struct DayRow {
+    pub id: String,
+    pub rank: Option<u64>,
+    pub sub_code: u8,
+    /// Median of completed sales.
+    pub median: Option<f32>,
+    /// Completed sales.
+    pub volume: u32,
+}
+
+#[derive(Deserialize)]
+struct LegacyJsonDayRow {
     id: String,
     #[serde(default)]
     rank: Option<u64>,
     #[serde(default)]
     subtype: Option<String>,
-    /// Median of completed sales.
     #[serde(default)]
     median: Option<f32>,
-    /// Completed sales.
     #[serde(default)]
     volume: u32,
 }
 
-#[derive(Deserialize)]
-struct RawStat {
-    item_id: String,
-    order_type: String,
-    #[serde(default)]
-    mod_rank: Option<u64>,
-    #[serde(default)]
-    subtype: Option<String>,
-    #[serde(default)]
-    volume: f64,
-    #[serde(default)]
-    median: f64,
-    #[serde(default)]
-    cyan_stars: Option<u64>,
-    #[serde(default)]
-    amber_stars: Option<u64>,
-}
-
-/// Reduces one relics.run file to a row per item variant that sold. The
-/// file's buy and sell order statistics count orders from offline players
-/// too, so they are dropped.
-fn compact(raw: &[u8]) -> Result<Vec<DayRow>> {
-    let dump: HashMap<String, Vec<RawStat>> =
-        serde_json::from_slice(raw).context("price file is not valid")?;
-    let mut rows: HashMap<(String, Option<u64>, Option<String>), DayRow> = HashMap::new();
-    for s in dump.into_values().flatten() {
-        // Ayatan sculptures list socketed variants too; keep the empty ones.
-        if s.cyan_stars.unwrap_or(0) > 0 || s.amber_stars.unwrap_or(0) > 0 {
-            continue;
+impl DayRow {
+    fn write_vec_bin(rows: &[Self]) -> Vec<u8> {
+        let mut w = bincache::Writer::with_capacity(rows.len() * 34 + 16);
+        for &b in DAY_MAGIC {
+            w.u8(b);
         }
-        if s.order_type != "closed" {
-            continue;
+        w.u32(DAY_VERSION);
+        w.len(rows.len());
+        for r in rows {
+            w.str(&r.id);
+            w.u8(r.rank.map_or(255, |x| x.min(254) as u8));
+            w.u8(r.sub_code);
+            w.opt_f32(r.median);
+            w.u32(r.volume);
         }
-        let key = (s.item_id.clone(), s.mod_rank, s.subtype.clone());
-        rows.entry(key).or_insert_with(|| DayRow {
-            id: s.item_id,
-            rank: s.mod_rank,
-            subtype: s.subtype,
-            median: Some(s.median as f32),
-            volume: s.volume as u32,
-        });
+        w.into_bytes()
     }
-    Ok(rows.into_values().collect())
+
+    fn read_vec_bin(bytes: &[u8]) -> Option<Vec<Self>> {
+        let mut r = bincache::Reader::new(bytes);
+        if r.take(4)? != DAY_MAGIC {
+            return None;
+        }
+        let ver = r.u32()?;
+        let n = r.len()?;
+        let mut out = Vec::with_capacity(n);
+        match ver {
+            2 => {
+                for _ in 0..n {
+                    let id = r.string()?;
+                    let rank = match r.u8()? {
+                        255 => None,
+                        x => Some(u64::from(x)),
+                    };
+                    let sub_code = r.u8()?;
+                    let median = r.opt_f32()?;
+                    let volume = r.u32()?;
+                    out.push(Self {
+                        id,
+                        rank,
+                        sub_code,
+                        median,
+                        volume,
+                    });
+                }
+            }
+            1 => {
+                for _ in 0..n {
+                    let id = r.string()?;
+                    let rank = match r.u8()? {
+                        255 => None,
+                        x => Some(u64::from(x)),
+                    };
+                    let subtype = r.opt_string()?;
+                    let median = r.opt_f32()?;
+                    let volume = r.u32()?;
+                    if let Some(sub_code) = subtype_code(subtype.as_deref()) {
+                        out.push(Self {
+                            id,
+                            rank,
+                            sub_code,
+                            median,
+                            volume,
+                        });
+                    }
+                }
+            }
+            _ => return None,
+        }
+        r.is_eof().then_some(out)
+    }
 }
 
-/// The compact rows of one day: from the cache, from the full file the price
-/// book already downloaded, or from relics.run. `None` when the day has no file.
+/// Streaming single-pass compaction of one relics.run file into a row per item
+/// variant that sold. Skips outer map keys and drops buy/sell/star-socketed
+/// entries before heap-allocating `String`s.
+fn compact(raw: &[u8]) -> Result<Vec<DayRow>> {
+    struct StatVisitor<'r, 'de>(&'r mut AHashMap<(Cow<'de, str>, Option<u64>, u8), DayRow>);
+
+    impl<'de> Visitor<'de> for StatVisitor<'_, 'de> {
+        type Value = ();
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a relics.run stat object")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<(), A::Error> {
+            let mut item_id: Option<Cow<'de, str>> = None;
+            let mut is_closed = false;
+            let mut mod_rank: Option<u64> = None;
+            let mut subtype: Option<Cow<'de, str>> = None;
+            let mut volume: f64 = 0.0;
+            let mut median: f64 = 0.0;
+            let mut has_stars = false;
+
+            while let Some(k) = map.next_key::<Cow<'de, str>>()? {
+                match k.as_ref() {
+                    "item_id" => item_id = map.next_value::<Option<Cow<'de, str>>>()?,
+                    "order_type" => {
+                        if let Some(ot) = map.next_value::<Option<Cow<'de, str>>>()? {
+                            is_closed = ot == "closed";
+                        }
+                    }
+                    "mod_rank" => mod_rank = map.next_value::<Option<u64>>()?,
+                    "subtype" => subtype = map.next_value::<Option<Cow<'de, str>>>()?,
+                    "volume" => volume = map.next_value::<Option<f64>>()?.unwrap_or(0.0),
+                    "median" => median = map.next_value::<Option<f64>>()?.unwrap_or(0.0),
+                    "cyan_stars" | "amber_stars" => {
+                        if map.next_value::<Option<u64>>()?.unwrap_or(0) > 0 {
+                            has_stars = true;
+                        }
+                    }
+                    _ => {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+            }
+
+            if !is_closed || has_stars {
+                return Ok(());
+            }
+            let Some(id) = item_id else { return Ok(()) };
+            let Some(sub_code) = subtype_code(subtype.as_deref()) else {
+                return Ok(());
+            };
+            let key = (id, mod_rank, sub_code);
+            if !self.0.contains_key(&key) {
+                let id_owned = key.0.as_ref().to_owned();
+                self.0.insert(
+                    key,
+                    DayRow {
+                        id: id_owned,
+                        rank: mod_rank,
+                        sub_code,
+                        median: Some(median as f32),
+                        volume: volume as u32,
+                    },
+                );
+            }
+            Ok(())
+        }
+    }
+
+    struct StatSeed<'r, 'de>(&'r mut AHashMap<(Cow<'de, str>, Option<u64>, u8), DayRow>);
+    impl<'de> serde::de::DeserializeSeed<'de> for &mut StatSeed<'_, 'de> {
+        type Value = ();
+        fn deserialize<D: serde::Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> std::result::Result<(), D::Error> {
+            deserializer.deserialize_map(StatVisitor(self.0))
+        }
+    }
+
+    struct VecSeed<'r, 'de>(&'r mut AHashMap<(Cow<'de, str>, Option<u64>, u8), DayRow>);
+    impl<'de> serde::de::DeserializeSeed<'de> for VecSeed<'_, 'de> {
+        type Value = ();
+        fn deserialize<D: serde::Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> std::result::Result<(), D::Error> {
+            struct SeqV<'r, 'de>(&'r mut AHashMap<(Cow<'de, str>, Option<u64>, u8), DayRow>);
+            impl<'de> Visitor<'de> for SeqV<'_, 'de> {
+                type Value = ();
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("a list of stats")
+                }
+                fn visit_seq<A: SeqAccess<'de>>(
+                    self,
+                    mut seq: A,
+                ) -> std::result::Result<(), A::Error> {
+                    let mut seed = StatSeed(self.0);
+                    while seq.next_element_seed(&mut seed)?.is_some() {}
+                    Ok(())
+                }
+            }
+            deserializer.deserialize_seq(SeqV(self.0))
+        }
+    }
+
+    struct RootVisitor;
+    impl<'de> Visitor<'de> for RootVisitor {
+        type Value = Vec<DayRow>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("relics.run history map")
+        }
+        fn visit_map<A: MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            let mut rows = AHashMap::with_capacity(6_500);
+            while map.next_key::<IgnoredAny>()?.is_some() {
+                map.next_value_seed(VecSeed(&mut rows))?;
+            }
+            Ok(rows.into_values().collect())
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_slice(raw);
+    serde::Deserializer::deserialize_map(&mut de, RootVisitor)
+        .context("price file is not valid")
+}
+
+/// The compact rows of one day: from the binary cache, an older JSON cache,
+/// from the full file, or from relics.run. `None` when the day has no file.
 fn load_day(agent: &ureq::Agent, date: &str) -> Result<Option<Vec<DayRow>>> {
-    let path = history_dir().join(format!("{date}.json"));
-    if let Ok(bytes) = std::fs::read(&path)
-        && let Ok(rows) = serde_json::from_slice(&bytes)
+    let bin_path = history_dir().join(format!("{date}.bin"));
+    if let Ok(bytes) = std::fs::read(&bin_path)
+        && let Some(rows) = DayRow::read_vec_bin(&bytes)
     {
+        return Ok(Some(rows));
+    }
+    let json_path = history_dir().join(format!("{date}.json"));
+    if let Ok(bytes) = std::fs::read(&json_path)
+        && let Ok(legacy) = serde_json::from_slice::<Vec<LegacyJsonDayRow>>(&bytes)
+    {
+        let rows: Vec<DayRow> = legacy
+            .into_iter()
+            .filter_map(|r| {
+                Some(DayRow {
+                    id: r.id,
+                    rank: r.rank,
+                    sub_code: subtype_code(r.subtype.as_deref())?,
+                    median: r.median,
+                    volume: r.volume,
+                })
+            })
+            .collect();
+        bincache::write_atomic(&bin_path, &DayRow::write_vec_bin(&rows));
         return Ok(Some(rows));
     }
     let full = market::cache_dir().join(format!("prices-{date}.json"));
@@ -105,40 +330,43 @@ fn load_day(agent: &ureq::Agent, date: &str) -> Result<Option<Vec<DayRow>>> {
         },
     };
     let rows = compact(&raw)?;
-    // Write under another name first, so a reader never sees half a file.
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_vec(&rows)?)?;
-    std::fs::rename(&tmp, &path)?;
+    bincache::write_atomic(&bin_path, &DayRow::write_vec_bin(&rows));
     Ok(Some(rows))
 }
 
 /// The last `DAYS` days, ending yesterday, oldest first.
-fn window() -> Vec<String> {
-    let today = market::today();
+pub(crate) fn window(today: i64) -> Vec<String> {
     (1..=DAYS as i64)
         .rev()
         .map(|back| market::civil_date(today - back))
         .collect()
 }
 
-/// The compact rows of each date that has a file, four downloads at a time.
-/// Each day's full file is about 4 MB.
-fn load_days(dates: &[String]) -> Result<HashMap<String, Vec<DayRow>>> {
+/// The compact rows of each date that has a file, four work-stealing workers at a time.
+pub(crate) fn load_days(dates: &[String]) -> Result<AHashMap<String, Vec<DayRow>>> {
     std::fs::create_dir_all(history_dir())?;
     let (tx, rx) = channel();
+    let next = AtomicUsize::new(0);
+    let workers = dates.len().min(4);
     std::thread::scope(|s| {
-        for chunk in dates.chunks(dates.len().div_ceil(4).max(1)) {
+        for _ in 0..workers {
             let tx = tx.clone();
+            let next = &next;
             s.spawn(move || {
-                let agent = market::agent();
-                for date in chunk {
-                    let _ = tx.send((date.clone(), load_day(&agent, date)));
+                let agent = market::shared_agent();
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    if i >= dates.len() {
+                        break;
+                    }
+                    let date = &dates[i];
+                    let _ = tx.send((date.clone(), load_day(agent, date)));
                 }
             });
         }
     });
     drop(tx);
-    let mut days = HashMap::new();
+    let mut days = AHashMap::with_capacity(dates.len());
     for (date, res) in rx {
         if let Some(rows) = res.with_context(|| format!("price history of {date}"))? {
             days.insert(date, rows);
@@ -148,104 +376,72 @@ fn load_days(dates: &[String]) -> Result<HashMap<String, Vec<DayRow>>> {
     Ok(days)
 }
 
-/// Item variant as the price book keys it: item id, rank, subtype.
-pub type VariantId = (String, Option<u64>, Option<String>);
-
-/// The most recent day an item variant sold on.
-#[derive(Clone, Copy, Debug)]
-pub struct LastSale {
-    pub median: f32,
-    /// Days between that day and yesterday.
-    pub days_ago: u32,
-}
-
-/// The last day with completed sales of every item variant over the last
-/// `DAYS` days.
-pub fn last_sales() -> Result<HashMap<VariantId, LastSale>> {
-    let dates = window();
-    let days = load_days(&dates)?;
-    let mut out = HashMap::new();
-    for (days_ago, date) in dates.iter().rev().enumerate() {
-        for row in days.get(date).into_iter().flatten() {
-            let Some(median) = row.median else { continue };
-            out.entry((row.id.clone(), row.rank, row.subtype.clone()))
-                .or_insert(LastSale {
-                    median,
-                    days_ago: days_ago as u32,
-                });
-        }
-    }
-    Ok(out)
-}
-
-/// Subtypes as warframe.market spells them. Unknown ones are skipped, since
-/// `MarketKey` holds static strings.
-fn known_subtype(s: &str) -> Option<&'static str> {
-    const ALL: [&str; 15] = [
-        "intact",
-        "exceptional",
-        "flawless",
-        "radiant",
-        "blueprint",
-        "crafted",
-        "small",
-        "medium",
-        "large",
-        "basic",
-        "adorned",
-        "magnificent",
-        "revealed",
-        "unrevealed",
-        "fortified",
-    ];
-    ALL.into_iter().find(|&k| k == s)
-}
-
 /// One tradable item variant over the days of a `History`.
 pub struct Entry {
     pub key: MarketKey,
     pub name: String,
+    /// Precomputed display title matching `Entry::title()`.
+    pub cached_title: String,
     pub category: Category,
     /// Game path, when warframe.market knows it.
     pub path: Option<String>,
     pub max_rank: Option<u64>,
-    /// One value per day of `History::dates`, oldest first.
-    pub median: Vec<Option<f32>>,
-    pub volume: Vec<u32>,
+    /// Inline daily arrays (`0..days_len`), avoiding 14,000 tiny `Vec` allocations.
+    median: [Option<f32>; DAYS],
+    volume: [u32; DAYS],
+    days_len: u8,
+}
+
+fn format_title(name: &str, rank: Option<u64>, subtype: Option<&'static str>, max_rank: Option<u64>) -> String {
+    match (rank, subtype, max_rank) {
+        (_, Some(sub), _) => format!("{name} ({sub})"),
+        (Some(r), None, Some(max)) if r >= max => format!("{name} (max rank)"),
+        (Some(_), None, _) => format!("{name} (unranked)"),
+        _ => name.to_owned(),
+    }
 }
 
 impl Entry {
+    #[inline]
+    pub fn medians(&self) -> &[Option<f32>] {
+        &self.median[..self.days_len as usize]
+    }
+
+    #[inline]
+    pub fn volumes(&self) -> &[u32] {
+        &self.volume[..self.days_len as usize]
+    }
+
     /// Name with the rank or refinement when the item has variants.
+    #[cfg(test)]
     pub fn title(&self) -> String {
-        match (self.key.rank, self.key.subtype, self.max_rank) {
-            (_, Some(sub), _) => format!("{} ({sub})", self.name),
-            (Some(r), None, Some(max)) if r >= max => format!("{} (max rank)", self.name),
-            (Some(_), None, _) => format!("{} (unranked)", self.name),
-            _ => self.name.clone(),
-        }
+        format_title(&self.name, self.key.rank, self.key.subtype, self.max_rank)
     }
 
     /// What it sold for on the last day with sales.
     pub fn price(&self) -> Option<f32> {
-        self.median.iter().rev().find_map(|&m| m)
+        self.medians().iter().rev().find_map(|&m| m)
     }
 
     pub fn last_volume(&self) -> u32 {
-        self.volume.last().copied().unwrap_or(0)
+        self.volumes().last().copied().unwrap_or(0)
     }
 
     /// Mean completed sales per day over the last `SPAN` days.
     pub fn daily_sales(&self) -> f32 {
-        let n = self.volume.len();
-        let days = &self.volume[n.saturating_sub(SPAN)..];
+        let vol = self.volumes();
+        let n = vol.len();
+        let days = &vol[n.saturating_sub(SPAN)..];
         days.iter().sum::<u32>() as f32 / days.len().max(1) as f32
     }
 
     /// Sales-weighted mean of the daily medians over `days`, and the sales.
     fn mean(&self, days: std::ops::Range<usize>) -> Option<(f32, u32)> {
+        let medians = self.medians();
+        let volumes = self.volumes();
         let (mut sum, mut sales) = (0.0, 0);
         for d in days {
-            if let (Some(Some(m)), Some(&v)) = (self.median.get(d), self.volume.get(d)) {
+            if let (Some(Some(m)), Some(&v)) = (medians.get(d), volumes.get(d)) {
                 sum += m * v as f32;
                 sales += v;
             }
@@ -256,7 +452,7 @@ impl Entry {
     /// The price now against `SPAN` days earlier, each a sales-weighted mean
     /// over `WINDOW` days, with the sales of the smaller window.
     pub fn change(&self) -> Option<Change> {
-        let n = self.median.len();
+        let n = self.days_len as usize;
         if n < SPAN + WINDOW {
             return None;
         }
@@ -315,8 +511,20 @@ impl Category {
         }
     }
 
-    fn from_tags(tags: &[&str]) -> Self {
-        let has = |t: &str| tags.contains(&t);
+    pub(crate) fn from_u8(b: u8) -> Option<Self> {
+        Some(match b {
+            0 => Self::PrimeSets,
+            1 => Self::PrimeParts,
+            2 => Self::Mods,
+            3 => Self::Arcanes,
+            4 => Self::Relics,
+            5 => Self::Other,
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn from_tags(tags: &[String]) -> Self {
+        let has = |t: &str| tags.iter().any(|s| s == t);
         if has("set") {
             Self::PrimeSets
         } else if has("relic") {
@@ -333,12 +541,13 @@ impl Category {
     }
 }
 
-struct ItemMeta {
-    slug: String,
-    name: String,
-    category: Category,
-    path: Option<String>,
-    max_rank: Option<u64>,
+pub(crate) struct ItemMeta {
+    pub idx: u32,
+    pub slug: String,
+    pub name: String,
+    pub category: Category,
+    pub path: Option<String>,
+    pub max_rank: Option<u64>,
 }
 
 /// Prices of every tradable item over the last `DAYS` days.
@@ -347,103 +556,213 @@ pub struct History {
     /// YYYY-MM-DD, oldest first.
     pub dates: Vec<String>,
     pub entries: Vec<Entry>,
-    by_key: HashMap<MarketKey, usize>,
-    by_path: HashMap<String, usize>,
+    by_key: AHashMap<MarketKey, usize>,
+    by_path: AHashMap<String, usize>,
 }
 
 impl History {
-    /// Loads the cached days and downloads the missing ones. Run it after
-    /// `PriceBook::load`, which fetches the item list this reads.
-    pub fn load() -> Result<Self> {
-        let items: Value = serde_json::from_slice(
-            &std::fs::read(market::cache_dir().join("items.json"))
-                .context("no warframe.market item list")?,
-        )?;
-        let mut meta = HashMap::new();
-        for it in items["data"].as_array().into_iter().flatten() {
-            let (Some(id), Some(slug)) = (it["id"].as_str(), it["slug"].as_str()) else {
-                continue;
-            };
-            let tags: Vec<&str> = it["tags"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect();
-            meta.insert(
-                id.to_owned(),
-                ItemMeta {
-                    slug: slug.to_owned(),
-                    name: it["i18n"]["en"]["name"].as_str().unwrap_or(slug).to_owned(),
-                    category: Category::from_tags(&tags),
-                    path: it["gameRef"].as_str().map(str::to_owned),
-                    max_rank: it["maxRank"].as_u64(),
-                },
-            );
+    /// Builds `History` and `PriceBook::stats` together in a single pass over the
+    /// daily rows using packed `u64` keys (eliminating ~182,000 `String` clones
+    /// and double-scanning 91,000 rows).
+    pub(crate) fn from_parts_with_stats(
+        meta: &AHashMap<String, ItemMeta>,
+        window_dates: Vec<String>,
+        days: &AHashMap<String, Vec<DayRow>>,
+    ) -> (Self, AHashMap<u64, Price>) {
+        // Track each present date along with its calendar `days_ago` relative to yesterday.
+        let total_window = window_dates.len();
+        let mut present: Vec<(String, u32)> = Vec::with_capacity(total_window);
+        for (i, d) in window_dates.into_iter().enumerate() {
+            if days.contains_key(&d) {
+                let days_ago = (total_window - 1 - i) as u32;
+                present.push((d, days_ago));
+            }
         }
+        let n = present.len().min(DAYS);
+        let present = &present[present.len().saturating_sub(n)..];
+        let dates: Vec<String> = present.iter().map(|(d, _)| d.clone()).collect();
 
-        let dates = window();
-        let days = load_days(&dates)?;
+        let mut entries: Vec<Entry> = Vec::with_capacity(7_000);
+        let mut packed_to_entry: AHashMap<u64, usize> = AHashMap::with_capacity(7_000);
+        let mut stats: AHashMap<u64, Price> = AHashMap::with_capacity(7_000);
 
-        // The newest file can be missing in the first hours after midnight UTC.
-        let dates: Vec<String> = dates.into_iter().filter(|d| days.contains_key(d)).collect();
-        let n = dates.len();
-        let mut out = Self {
-            dates,
-            ..Self::default()
-        };
-        for (day, date) in out.dates.iter().enumerate() {
+        // Walk oldest -> newest so `stats.insert` keeps the latest day's median
+        // with the exact calendar `days_ago`.
+        for (day, (date, days_ago)) in present.iter().enumerate() {
             for row in &days[date] {
                 let Some(m) = meta.get(&row.id) else { continue };
-                let subtype = match &row.subtype {
-                    Some(s) => match known_subtype(s) {
-                        Some(k) => Some(k),
-                        None => continue,
-                    },
-                    None => None,
+                let Some(subtype) = subtype_from_code(row.sub_code) else {
+                    continue;
                 };
-                let key = MarketKey {
-                    slug: m.slug.clone(),
-                    rank: row.rank,
-                    subtype,
-                };
-                let i = *out.by_key.entry(key.clone()).or_insert_with(|| {
-                    out.entries.push(Entry {
+                let packed = market::pack_variant(m.idx, row.rank, row.sub_code);
+                if let Some(median) = row.median {
+                    stats.insert(
+                        packed,
+                        Price {
+                            sold_median: Some(f64::from(median)),
+                            days_ago: *days_ago,
+                        },
+                    );
+                }
+                let i = *packed_to_entry.entry(packed).or_insert_with(|| {
+                    let key = MarketKey {
+                        slug: m.slug.clone(),
+                        rank: row.rank,
+                        subtype,
+                    };
+                    let cached_title = format_title(&m.name, key.rank, key.subtype, m.max_rank);
+                    entries.push(Entry {
                         key,
                         name: m.name.clone(),
+                        cached_title,
                         category: m.category,
                         path: m.path.clone(),
                         max_rank: m.max_rank,
-                        median: vec![None; n],
-                        volume: vec![0; n],
+                        median: [None; DAYS],
+                        volume: [0; DAYS],
+                        days_len: n as u8,
                     });
-                    out.entries.len() - 1
+                    entries.len() - 1
                 });
-                let e = &mut out.entries[i];
+                let e = &mut entries[i];
                 e.median[day] = row.median;
                 e.volume[day] = row.volume;
             }
         }
-        for (i, e) in out.entries.iter().enumerate() {
+
+        let mut by_key = AHashMap::with_capacity(entries.len());
+        let mut by_path = AHashMap::with_capacity(entries.len() / 2);
+        for (i, e) in entries.iter().enumerate() {
+            by_key.insert(e.key.clone(), i);
             if let Some(p) = &e.path
                 && e.key.rank.is_none()
                 && e.key.subtype.is_none()
             {
-                out.by_path.insert(p.clone(), i);
+                by_path.insert(p.clone(), i);
             }
         }
-        Ok(out)
+
+        (
+            Self {
+                dates,
+                entries,
+                by_key,
+                by_path,
+            },
+            stats,
+        )
     }
 
-    /// The entry of an item variant. Partly ranked mods fall back to unranked.
-    pub fn find(&self, key: &MarketKey) -> Option<usize> {
-        self.by_key.get(key).copied().or_else(|| {
-            let unranked = MarketKey {
-                rank: Some(0),
-                ..key.clone()
+    pub(crate) fn write_bin(&self, w: &mut bincache::Writer) {
+        w.len(self.dates.len());
+        for d in &self.dates {
+            w.str(d);
+        }
+        w.len(self.entries.len());
+        for e in &self.entries {
+            w.str(&e.key.slug);
+            w.u8(e.key.rank.map_or(255, |r| r.min(254) as u8));
+            w.u8(subtype_code(e.key.subtype).unwrap_or(0));
+            w.str(&e.name);
+            w.u8(e.category as u8);
+            w.opt_str(e.path.as_deref());
+            w.u8(e.max_rank.map_or(255, |r| r.min(254) as u8));
+            for &m in e.medians() {
+                w.opt_f32(m);
+            }
+            for &v in e.volumes() {
+                w.u32(v);
+            }
+        }
+    }
+
+    pub(crate) fn read_bin(r: &mut bincache::Reader<'_>) -> Option<Self> {
+        let n_dates = r.len()?;
+        if n_dates > DAYS {
+            return None;
+        }
+        let mut dates = Vec::with_capacity(n_dates);
+        for _ in 0..n_dates {
+            dates.push(r.string()?);
+        }
+        let n_entries = r.len()?;
+        let mut entries = Vec::with_capacity(n_entries);
+        let mut by_key = AHashMap::with_capacity(n_entries);
+        let mut by_path = AHashMap::with_capacity(n_entries / 2);
+        for i in 0..n_entries {
+            let slug = r.string()?;
+            let rank = match r.u8()? {
+                255 => None,
+                x => Some(u64::from(x)),
             };
-            key.rank.and_then(|_| self.by_key.get(&unranked).copied())
+            let subtype = subtype_from_code(r.u8()?)?;
+            let name = r.string()?;
+            let category = Category::from_u8(r.u8()?)?;
+            let path = r.opt_string()?;
+            let max_rank = match r.u8()? {
+                255 => None,
+                x => Some(u64::from(x)),
+            };
+            let mut median = [None; DAYS];
+            for slot in &mut median[..n_dates] {
+                *slot = r.opt_f32()?;
+            }
+            let mut volume = [0u32; DAYS];
+            for slot in &mut volume[..n_dates] {
+                *slot = r.u32()?;
+            }
+            let key = MarketKey {
+                slug,
+                rank,
+                subtype,
+            };
+            let cached_title = format_title(&name, rank, subtype, max_rank);
+            by_key.insert(key.clone(), i);
+            if let Some(p) = &path
+                && rank.is_none()
+                && subtype.is_none()
+            {
+                by_path.insert(p.clone(), i);
+            }
+            entries.push(Entry {
+                key,
+                name,
+                cached_title,
+                category,
+                path,
+                max_rank,
+                median,
+                volume,
+                days_len: n_dates as u8,
+            });
+        }
+        Some(Self {
+            dates,
+            entries,
+            by_key,
+            by_path,
         })
+    }
+
+    /// Loads the cached days and downloads the missing ones.
+    #[allow(dead_code)]
+    pub fn load() -> Result<Self> {
+        Ok(market::load_bundle(false)?.1)
+    }
+
+    /// The entry of an item variant. Partly ranked mods fall back to unranked
+    /// with zero heap allocations.
+    pub fn find(&self, key: &MarketKey) -> Option<usize> {
+        if let Some(&i) = self.by_key.get(key) {
+            return Some(i);
+        }
+        if let Some(r) = key.rank
+            && r != 0
+        {
+            let unranked = MarketKeyRef::new(&key.slug, Some(0), key.subtype);
+            return self.by_key.get(unranked.as_dyn()).copied();
+        }
+        None
     }
 
     /// The plain entry of a game path: no rank, no refinement.
@@ -456,7 +775,10 @@ fn clean_old_days(keep: &[String]) {
     let Ok(entries) = std::fs::read_dir(history_dir()) else { return };
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        if !keep.iter().any(|d| name == format!("{d}.json")) {
+        let stem = name
+            .strip_suffix(".bin")
+            .or_else(|| name.strip_suffix(".json"));
+        if !stem.is_some_and(|s| keep.iter().any(|d| d == s)) {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -473,7 +795,7 @@ pub fn movers(h: &History, keep: impl Fn(&Entry) -> bool) -> Vec<(usize, Change)
         .filter_map(|(i, e)| Some((i, e.change()?)))
         .filter(|(_, c)| c.before >= 5.0 && c.sales >= WINDOW as u32)
         .collect();
-    out.sort_by(|a, b| b.1.ratio().total_cmp(&a.1.ratio()));
+    out.sort_unstable_by(|a, b| b.1.ratio().total_cmp(&a.1.ratio()));
     out
 }
 
@@ -493,20 +815,24 @@ pub fn spikes(h: &History, keep: impl Fn(&Entry) -> bool) -> Vec<Spike> {
         .enumerate()
         .filter(|(_, e)| keep(e))
         .filter_map(|(i, e)| {
-            let n = e.volume.len();
+            let vol = e.volumes();
+            let n = vol.len();
             if n < 4 {
                 return None;
             }
-            let sales = e.volume[n - 1];
-            let usual = e.volume[..n - 1].iter().sum::<u32>() as f32 / (n - 1) as f32;
-            (sales >= 10 && sales as f32 >= usual * 2.0).then_some(Spike {
+            let sales = vol[n - 1];
+            if sales < 10 {
+                return None;
+            }
+            let usual = vol[..n - 1].iter().sum::<u32>() as f32 / (n - 1) as f32;
+            (sales as f32 >= usual * 2.0).then_some(Spike {
                 entry: i,
                 sales,
                 usual,
             })
         })
         .collect();
-    out.sort_by(|a, b| {
+    out.sort_unstable_by(|a, b| {
         (b.sales as f32 / b.usual.max(1.0)).total_cmp(&(a.sales as f32 / a.usual.max(1.0)))
     });
     out
@@ -545,7 +871,8 @@ pub fn set_deals(
                 return None;
             }
             let set_price = h.entries[entry].price()?;
-            let mut parts = vec![(h.by_path(&def.blueprint)?, 1)];
+            let mut parts = Vec::with_capacity(def.parts.len() + 1);
+            parts.push((h.by_path(&def.blueprint)?, 1));
             for p in &def.parts {
                 parts.push((h.by_path(&p.path)?, p.needed));
             }
@@ -561,7 +888,7 @@ pub fn set_deals(
             })
         })
         .collect();
-    out.sort_by(|a, b| b.gain().abs().total_cmp(&a.gain().abs()));
+    out.sort_unstable_by(|a, b| b.gain().abs().total_cmp(&a.gain().abs()));
     out
 }
 
@@ -570,6 +897,11 @@ mod tests {
     use super::*;
 
     fn entry(median: &[Option<f32>], volume: &[u32]) -> Entry {
+        let mut m = [None; DAYS];
+        let mut v = [0u32; DAYS];
+        let n = median.len().min(DAYS);
+        m[..n].copy_from_slice(&median[..n]);
+        v[..n].copy_from_slice(&volume[..n]);
         Entry {
             key: MarketKey {
                 slug: "x".into(),
@@ -577,11 +909,13 @@ mod tests {
                 subtype: None,
             },
             name: "X".into(),
+            cached_title: "X".into(),
             category: Category::Other,
             path: None,
             max_rank: None,
-            median: median.to_vec(),
-            volume: volume.to_vec(),
+            median: m,
+            volume: v,
+            days_len: n as u8,
         }
     }
 
@@ -617,6 +951,62 @@ mod tests {
         assert_eq!(e.title(), "X (max rank)");
         e.key.rank = Some(0);
         assert_eq!(e.title(), "X (unranked)");
+    }
+
+    #[test]
+    fn compact_streaming_filters_closed_and_stars() {
+        let raw = br#"{
+            "Item A": [
+                {"item_id": "id1", "order_type": "sell", "volume": 100, "median": 5.0},
+                {"item_id": "id1", "order_type": "closed", "volume": 12, "median": 20.5},
+                {"item_id": "id1", "order_type": "closed", "volume": 3, "median": 99.0, "cyan_stars": 2},
+                {"item_id": "id2", "order_type": "closed", "mod_rank": 5, "subtype": "radiant", "volume": 7, "median": 42.0}
+            ]
+        }"#;
+        let rows = compact(raw).unwrap();
+        assert_eq!(rows.len(), 2);
+        let r1 = rows.iter().find(|r| r.id == "id1").unwrap();
+        assert_eq!(r1.median, Some(20.5));
+        assert_eq!(r1.volume, 12);
+        assert_eq!(r1.sub_code, 0);
+        let r2 = rows.iter().find(|r| r.id == "id2").unwrap();
+        assert_eq!(r2.rank, Some(5));
+        assert_eq!(subtype_from_code(r2.sub_code), Some(Some("radiant")));
+    }
+
+    #[test]
+    fn find_falls_back_to_unranked_without_alloc() {
+        let mut meta = AHashMap::new();
+        meta.insert(
+            "id1".to_owned(),
+            ItemMeta {
+                idx: 0,
+                slug: "primed_flow".to_owned(),
+                name: "Primed Flow".to_owned(),
+                category: Category::Mods,
+                path: None,
+                max_rank: Some(10),
+            },
+        );
+        let mut days = AHashMap::new();
+        days.insert(
+            "2026-12-10".to_owned(),
+            vec![DayRow {
+                id: "id1".to_owned(),
+                rank: Some(0),
+                sub_code: 0,
+                median: Some(35.0),
+                volume: 10,
+            }],
+        );
+        let (h, stats) = History::from_parts_with_stats(&meta, vec!["2026-12-10".into()], &days);
+        assert_eq!(stats.len(), 1);
+        let partial = MarketKey {
+            slug: "primed_flow".into(),
+            rank: Some(4),
+            subtype: None,
+        };
+        assert_eq!(h.find(&partial), Some(0));
     }
 
     /// Prints what the Market tab would show: `cargo test -- --ignored --nocapture`.

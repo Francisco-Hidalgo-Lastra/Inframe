@@ -1,4 +1,5 @@
 mod api;
+mod bincache;
 mod catalog;
 mod inventory;
 mod market;
@@ -6,9 +7,12 @@ mod memory;
 mod model;
 mod probe;
 mod rewards;
+mod traders;
+mod trades;
 mod trends;
 mod ui;
 mod weapons;
+mod wfm;
 mod world;
 
 fn main() -> eframe::Result {

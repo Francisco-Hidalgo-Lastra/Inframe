@@ -1,11 +1,11 @@
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
 
-use super::widgets::{self, ACCENT, BAD, GOOD, MUTED, ROW_H, fmt_num, fmt_plat};
+use super::widgets::{self, ACCENT, BAD, GOOD, MUTED, ROW_H, SearchQuery, fmt_num, fmt_plat};
+use super::account::{self, Account, QuoteKey};
 use super::icons::{self, Icons};
 use super::{Live, Shared};
 use crate::market;
-use crate::market::Order;
 use crate::model::{MarketKey, Model, PrimeSet};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -34,7 +34,10 @@ impl Status {
 }
 
 pub struct State {
+    /// Set by `App` when the underlying `Model` changes (rebuilds `kinds`, clears `wts_cache`).
     pub dirty: bool,
+    /// Set by local search/filter/sort changes (keeps `kinds` and `wts_cache` intact).
+    view_dirty: bool,
     search: String,
     status: Status,
     kind: Option<&'static str>,
@@ -43,19 +46,32 @@ pub struct State {
     descending: bool,
     /// Index into `model.sets`.
     selected: Option<usize>,
+    inspecting: bool,
     view: Vec<usize>,
+    /// Cached sorted list of set kinds present in `model.sets`.
+    kinds: Vec<&'static str>,
     /// Multiplier on set prices in the WTS message.
     markup: f64,
     /// First word of the WTS message: "WTS" or "Vendo".
     prefix: &'static str,
+    /// Cached WTS message for `(markup.to_bits(), prefix)`, cleared when model changes.
+    wts_cache: Option<(u64, &'static str, Option<String>)>,
     /// The message the button copied last.
     wts_copied: Option<String>,
+    /// The part of the selected set whose orders and listing form the
+    /// detail panel shows, as an index into its `parts`. `None` is the set.
+    part: Option<usize>,
+    /// The set `part` belongs to.
+    part_of: Option<usize>,
+    /// The listing form posts a buy order instead of a sell order.
+    buying: bool,
 }
 
 impl Default for State {
     fn default() -> Self {
         Self {
             dirty: true,
+            view_dirty: true,
             search: String::new(),
             status: Status::All,
             kind: None,
@@ -63,18 +79,25 @@ impl Default for State {
             sort: Sort::Parts,
             descending: true,
             selected: None,
+            inspecting: false,
             view: Vec::new(),
+            kinds: Vec::new(),
             markup: 1.0,
             prefix: "WTS",
+            wts_cache: None,
             wts_copied: None,
+            part: None,
+            part_of: None,
+            buying: false,
         }
     }
 }
 
 /// Search matches the set name or any of its parts.
-fn set_matches(s: &PrimeSet, search: &str) -> bool {
-    widgets::matches(&format!("{} set", s.name), search)
-        || s.parts.iter().any(|p| widgets::matches(&p.name, search))
+fn set_matches(s: &PrimeSet, query: &SearchQuery) -> bool {
+    query.is_empty()
+        || query.matches_multi(&[&s.name, "set"])
+        || s.parts.iter().any(|p| query.matches(&p.name))
 }
 
 /// Progress toward the next set, for sorting: complete sets first, then by share of parts held.
@@ -127,23 +150,39 @@ fn price_text(p: Option<f64>) -> String {
 
 impl State {
     fn rebuild(&mut self, model: &Model) {
-        self.dirty = false;
         let sets = &model.sets;
-        self.view = (0..sets.len())
-            .filter(|&i| {
-                let s = &sets[i];
-                let status = match self.status {
-                    Status::All => true,
-                    Status::Complete => s.complete > 0,
-                    Status::Incomplete => s.complete == 0,
-                };
-                status
-                    && self.kind.is_none_or(|k| k == s.kind)
-                    && (!self.hide_vaulted || !s.vaulted)
-                    && set_matches(s, &self.search)
-            })
-            .collect();
-        self.view.sort_by(|&a, &b| {
+        if self.dirty {
+            self.dirty = false;
+            self.view_dirty = true;
+            self.wts_cache = None;
+            self.kinds.clear();
+            for s in sets {
+                if !self.kinds.contains(&s.kind) {
+                    self.kinds.push(s.kind);
+                }
+            }
+            self.kinds.sort_unstable();
+        }
+        if !self.view_dirty {
+            return;
+        }
+        self.view_dirty = false;
+
+        let query = SearchQuery::new(&self.search);
+        self.view.clear();
+        self.view.extend((0..sets.len()).filter(|&i| {
+            let s = &sets[i];
+            let status = match self.status {
+                Status::All => true,
+                Status::Complete => s.complete > 0,
+                Status::Incomplete => s.complete == 0,
+            };
+            status
+                && self.kind.is_none_or(|k| k == s.kind)
+                && (!self.hide_vaulted || !s.vaulted)
+                && set_matches(s, &query)
+        }));
+        self.view.sort_unstable_by(|&a, &b| {
             let (a, b) = (&sets[a], &sets[b]);
             let by_name = a.name.cmp(&b.name);
             let ord = match self.sort {
@@ -166,13 +205,20 @@ impl State {
         let Some(model) = shared.model.as_ref() else {
             return;
         };
-        if self.dirty {
+        if self.dirty || self.view_dirty {
             self.rebuild(model);
         }
-        let key = self
-            .selected
-            .and_then(|i| model.sets.get(i))
-            .and_then(|s| s.slug.clone())
+        let set = self.selected.and_then(|i| model.sets.get(i));
+        let part_gone = self.part.is_some_and(|p| set.is_none_or(|s| p >= s.parts.len()));
+        if self.part_of != self.selected || part_gone {
+            self.part = None;
+            self.part_of = self.selected;
+        }
+        let key = set
+            .and_then(|s| match self.part {
+                Some(p) => s.parts[p].slug.clone(),
+                None => s.slug.clone(),
+            })
             .map(|slug| MarketKey {
                 slug,
                 rank: None,
@@ -181,46 +227,67 @@ impl State {
         if let Some(k) = &key {
             shared.request_orders(k);
         }
-        let Shared { model, live, icons, .. } = shared;
+        let Shared { model, live, icons, account, .. } = shared;
         let Some(model) = model.as_ref() else {
             return;
         };
         let live = key.as_ref().and_then(|k| live.get(k));
 
-        egui::Panel::left("set-list")
-            .resizable(true)
-            .default_size(460.0)
-            .size_range(370.0..=(ui.available_width() - 430.0).max(370.0))
-            .frame(widgets::side_frame())
-            .show(ui, |ui| self.list(ui, model));
+        let compact = ui.available_width() < 880.0;
+        if compact && (!self.inspecting || self.selected.is_none()) {
+            widgets::workspace(ui, 680.0, |ui| self.list(ui, model));
+            return;
+        }
+        if !compact {
+            egui::Panel::left("set-list")
+                .resizable(true)
+                .default_size(460.0)
+                .size_range(375.0..=(ui.available_width() - 490.0).clamp(375.0, 570.0))
+                .frame(widgets::side_frame())
+                .show(ui, |ui| self.list(ui, model));
+        }
 
-        egui::CentralPanel::default()
-            .frame(widgets::central_frame())
-            .show(ui, |ui| match self.selected.and_then(|i| model.sets.get(i)) {
-                Some(s) => {
-                    egui::ScrollArea::vertical().show(ui, |ui| details(ui, s, model, live, icons));
+        widgets::workspace(ui, 860.0, |ui| match self.selected.and_then(|i| model.sets.get(i)) {
+            Some(s) => {
+                if compact && ui.button("‹  Set collection").clicked() {
+                    self.inspecting = false;
                 }
-                None => {
-                    ui.add_space(60.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("No prime sets match").color(MUTED));
-                    });
-                }
-            });
+                let mut target = Target {
+                    part: &mut self.part,
+                    buying: &mut self.buying,
+                };
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    details(ui, s, model, live, icons, account, &mut target)
+                });
+            }
+            None => {
+                ui.add_space(60.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new("No prime sets match").color(MUTED));
+                });
+            }
+        });
     }
 
     /// Copies the complete sets that fit in one chat line, with prices.
     fn wts_button(&mut self, ui: &mut egui::Ui, model: &Model) {
-        let message = wts_message(&model.sets, self.markup, self.prefix);
+        let key = (self.markup.to_bits(), self.prefix);
+        if self.wts_cache.as_ref().is_none_or(|(m, p, _)| (*m, *p) != key) {
+            let msg = wts_message(&model.sets, self.markup, self.prefix);
+            self.wts_cache = Some((key.0, key.1, msg));
+        }
+        let has_message = self.wts_cache.as_ref().is_some_and(|(_, _, m)| m.is_some());
         ui.horizontal(|ui| {
-            let Some(message) = message else {
+            if !has_message {
                 ui.add_enabled(false, egui::Button::new("Copy WTS message"))
                     .on_disabled_hover_text("You have no complete prime sets");
                 return;
-            };
+            }
             let hover = "Copies your complete prime sets with prices as a trade chat message, \
                 warframes first, then the rest, highest price first, as many as fit in 180 characters.";
-            if ui.button("Copy WTS message").on_hover_text(hover).clicked() {
+            if ui.button("Copy WTS message").on_hover_text(hover).clicked()
+                && let Some(message) = self.wts_cache.as_ref().and_then(|(_, _, m)| m.clone())
+            {
                 ui.ctx().copy_text(message.clone());
                 self.wts_copied = Some(message);
             }
@@ -254,28 +321,25 @@ impl State {
     fn list(&mut self, ui: &mut egui::Ui, model: &Model) {
         widgets::heading(ui, "Set collection");
         if widgets::search_box(ui, &mut self.search, "Search sets or parts", ui.available_width()) {
-            self.dirty = true;
+            self.view_dirty = true;
         }
         ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("set-status")
                 .selected_text(self.status.label())
                 .show_ui(ui, |ui| {
                     for st in [Status::All, Status::Complete, Status::Incomplete] {
-                        self.dirty |= ui.selectable_value(&mut self.status, st, st.label()).changed();
+                        self.view_dirty |= ui.selectable_value(&mut self.status, st, st.label()).changed();
                     }
                 });
-            let mut kinds: Vec<&'static str> = model.sets.iter().map(|s| s.kind).collect();
-            kinds.sort();
-            kinds.dedup();
             egui::ComboBox::from_id_salt("set-kind")
                 .selected_text(self.kind.unwrap_or("All types"))
                 .show_ui(ui, |ui| {
-                    self.dirty |= ui.selectable_value(&mut self.kind, None, "All types").changed();
-                    for k in kinds {
-                        self.dirty |= ui.selectable_value(&mut self.kind, Some(k), k).changed();
+                    self.view_dirty |= ui.selectable_value(&mut self.kind, None, "All types").changed();
+                    for &k in &self.kinds {
+                        self.view_dirty |= ui.selectable_value(&mut self.kind, Some(k), k).changed();
                     }
                 });
-            self.dirty |= ui.checkbox(&mut self.hide_vaulted, "Hide vaulted").changed();
+            self.view_dirty |= ui.checkbox(&mut self.hide_vaulted, "Hide vaulted").changed();
         });
         self.wts_button(ui, model);
         ui.add_space(4.0);
@@ -288,9 +352,10 @@ impl State {
         TableBuilder::new(ui)
             .id_salt("sets")
             .striped(true)
+            .edge_margin(egui::Vec2b::new(true, false))
             .sense(egui::Sense::click())
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::remainder().at_least(140.0).clip(true))
+            .column(Column::remainder().at_least(88.0).clip(true))
             .column(Column::exact(56.0))
             .column(Column::exact(76.0))
             .column(Column::exact(64.0))
@@ -315,7 +380,7 @@ impl State {
                     let s = &model.sets[idx];
                     row.set_selected(self.selected == Some(idx));
                     row.col(|ui| {
-                        ui.label(&s.name);
+                        ui.add(egui::Label::new(&s.name).truncate());
                         if s.vaulted {
                             ui.label(RichText::new("vaulted").size(11.5).color(BAD));
                         }
@@ -348,31 +413,61 @@ impl State {
                 });
             });
         if let Some(i) = clicked {
+            self.inspecting = true;
             self.selected = Some(i);
         }
         if resort {
-            self.dirty = true;
+            self.view_dirty = true;
         }
     }
 }
 
-fn details(ui: &mut egui::Ui, s: &PrimeSet, model: &Model, live: Option<&Live>, icons: &mut Icons) {
-    widgets::eyebrow(ui, s.kind);
-    ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(format!("{} Set", s.name)).font(widgets::display_font(29.0)));
-        if s.complete > 0 {
-            widgets::chip(ui, &format!("{} complete", s.complete), GOOD);
+/// What the live orders and the listing form of the detail panel are for.
+struct Target<'a> {
+    /// A part of the set, as an index into its `parts`, or the set itself.
+    part: &'a mut Option<usize>,
+    buying: &'a mut bool,
+}
+
+/// A part's name without the set's name in front: "Neuroptics Blueprint"
+/// for "Ash Prime Neuroptics Blueprint".
+fn short_part_name<'a>(set: &str, part: &'a str) -> &'a str {
+    part.strip_prefix(set)
+        .map(str::trim_start)
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(part)
+}
+
+fn details(
+    ui: &mut egui::Ui,
+    s: &PrimeSet,
+    model: &Model,
+    live: Option<&Live>,
+    icons: &mut Icons,
+    acc: &mut Account,
+    target: &mut Target,
+) {
+    ui.horizontal(|ui| {
+        if let Some(path) = &s.icon {
+            icons::card(ui, icons, path, &s.name, 100.0);
         }
-        if s.vaulted {
-            widgets::chip(ui, "Vaulted", BAD);
-        }
-        if let Some(slug) = &s.slug {
-            ui.hyperlink_to("warframe.market", market::item_url(slug));
-        }
+        ui.vertical(|ui| {
+            widgets::eyebrow(ui, s.kind);
+            ui.label(RichText::new(format!("{} Set", s.name)).font(widgets::display_font(28.0)));
+            ui.horizontal_wrapped(|ui| {
+                if s.complete > 0 {
+                    widgets::chip(ui, &format!("{} complete", s.complete), GOOD);
+                }
+                if s.vaulted {
+                    widgets::chip(ui, "Vaulted", BAD);
+                }
+                if let Some(slug) = &s.slug {
+                    ui.hyperlink_to("warframe.market", market::item_url(slug));
+                }
+            });
+        });
     });
-    if let Some(path) = &s.icon {
-        icons::card(ui, icons, path, &s.name, 340.0);
-    }
+    ui.add_space(6.0);
     widgets::metrics(
         ui,
         &[
@@ -398,10 +493,13 @@ fn details(ui: &mut egui::Ui, s: &PrimeSet, model: &Model, live: Option<&Live>, 
     widgets::heading(ui, "Set components");
     let part_width = (ui.available_width() * 0.37).clamp(107.0, 275.0);
     let right = egui::Layout::right_to_left(egui::Align::Center);
+    let mut clicked = None;
+    ui.style_mut().interaction.selectable_labels = false;
     TableBuilder::new(ui)
         .id_salt("set-parts")
         .striped(true)
         .vscroll(false)
+        .sense(egui::Sense::click())
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
         .column(Column::exact(part_width).clip(true))
         .columns(Column::exact(55.0), 2)
@@ -423,10 +521,11 @@ fn details(ui: &mut egui::Ui, s: &PrimeSet, model: &Model, live: Option<&Live>, 
             });
         })
         .body(|mut body| {
-            for p in &s.parts {
+            for (i, p) in s.parts.iter().enumerate() {
                 body.row(ROW_H, |mut row| {
+                    row.set_selected(*target.part == Some(i));
                     row.col(|ui| {
-                        ui.label(&p.name);
+                        ui.add(egui::Label::new(short_part_name(&s.name, &p.name)).truncate()).on_hover_text(&p.name);
                     });
                     row.col(|ui| {
                         ui.with_layout(right, |ui| {
@@ -454,28 +553,71 @@ fn details(ui: &mut egui::Ui, s: &PrimeSet, model: &Model, live: Option<&Live>, 
                             ui.label(RichText::new("–").color(MUTED));
                             return;
                         }
-                        let all: Vec<String> = relics
-                            .iter()
-                            .map(|(t, r)| format!("{t} ({})", r.label().to_lowercase()))
-                            .collect();
-                        let shown: Vec<&str> = relics.iter().take(3).map(|(t, _)| t.as_str()).collect();
-                        let mut text = shown.join(", ");
-                        if relics.len() > 3 {
-                            text.push_str(&format!(" +{}", relics.len() - 3));
+                        let mut text = String::new();
+                        for (idx, (t, _)) in relics.iter().take(3).enumerate() {
+                            if idx > 0 {
+                                text.push_str(", ");
+                            }
+                            text.push_str(t);
                         }
-                        ui.label(RichText::new(text).color(MUTED))
-                            .on_hover_text(all.join("\n"));
+                        if relics.len() > 3 {
+                            use std::fmt::Write;
+                            let _ = write!(text, " +{}", relics.len() - 3);
+                        }
+                        ui.add(egui::Label::new(RichText::new(text).color(MUTED)).truncate()).on_hover_ui(|ui| {
+                            for (t, r) in relics {
+                                ui.label(format!("{t} ({})", r.label().to_lowercase()));
+                            }
+                        });
                     });
+                    if row.response().clicked() {
+                        clicked = Some(i);
+                    }
                 });
             }
         });
-
-    if s.slug.is_none() {
-        return;
+    if let Some(i) = clicked {
+        // A second click on the chosen part goes back to the set.
+        *target.part = (*target.part != Some(i)).then_some(i);
     }
+
     ui.add_space(16.0);
     widgets::heading(ui, "Live market orders");
     ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        let set_label = egui::Button::selectable(target.part.is_none(), "Set");
+        if ui
+            .add_enabled(s.slug.is_some(), set_label)
+            .on_hover_text(format!("{} Set", s.name))
+            .on_disabled_hover_text("warframe.market doesn't list this set")
+            .clicked()
+        {
+            *target.part = None;
+        }
+        for (i, p) in s.parts.iter().enumerate() {
+            let label = egui::Button::selectable(*target.part == Some(i), short_part_name(&s.name, &p.name));
+            if ui
+                .add_enabled(p.slug.is_some(), label)
+                .on_hover_text(&p.name)
+                .on_disabled_hover_text("warframe.market doesn't list this part")
+                .clicked()
+            {
+                *target.part = Some(i);
+            }
+        }
+    });
+    ui.add_space(4.0);
+    let (name, slug, owned) = match *target.part {
+        Some(i) => {
+            let p = &s.parts[i];
+            (p.name.clone(), p.slug.as_ref(), p.owned)
+        }
+        None => (format!("{} Set", s.name), s.slug.as_ref(), s.complete),
+    };
+    let Some(slug) = slug else {
+        ui.label(RichText::new(format!("warframe.market doesn't list {name}.")).color(MUTED));
+        return;
+    };
     match live {
         None | Some(Live::Loading) => {
             ui.spinner();
@@ -484,59 +626,26 @@ fn details(ui: &mut egui::Ui, s: &PrimeSet, model: &Model, live: Option<&Live>, 
             ui.label(RichText::new(e).color(BAD));
         }
         Some(Live::Done(orders)) => {
-            ui.columns(2, |cols| {
-                order_list(
-                    &mut cols[0],
-                    "set-sell",
-                    "Sell orders",
-                    &orders.sell,
-                    "Nobody online is selling this set.",
-                );
-                order_list(
-                    &mut cols[1],
-                    "set-buy",
-                    "Buy orders",
-                    &orders.buy,
-                    "Nobody online is buying this set.",
-                );
-            });
+            widgets::order_book(ui, orders);
         }
     }
-}
 
-/// Up to five orders as price, quantity and player name.
-pub(super) fn order_list(ui: &mut egui::Ui, id: &str, title: &str, orders: &[Order], empty: &str) {
-    ui.vertical(|ui| {
-        widgets::eyebrow(ui, title);
-        if orders.is_empty() {
-            ui.label(RichText::new(empty).color(MUTED));
-            return;
-        }
-        egui::Grid::new(id)
-            .num_columns(3)
-            .spacing([12.0, 4.0])
-            .striped(true)
-            .show(ui, |ui| {
-                for o in orders.iter().take(5) {
-                    ui.label(
-                        RichText::new(fmt_plat(o.platinum as f64))
-                            .monospace()
-                            .strong()
-                            .color(ACCENT),
-                    );
-                    ui.label(RichText::new(format!("×{}", o.quantity)).monospace().color(MUTED))
-                        .on_hover_text("Quantity");
-                    let who = RichText::new(&o.user);
-                    let who = if o.status == "ingame" {
-                        who
-                    } else {
-                        who.color(MUTED)
-                    };
-                    ui.label(who).on_hover_text(&o.status);
-                    ui.end_row();
-                }
-            });
+    ui.add_space(12.0);
+    widgets::eyebrow(ui, &format!("List {name} on warframe.market"));
+    ui.add_space(2.0);
+    if !account::signed_in(ui, acc) {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.selectable_value(target.buying, false, "Sell");
+        ui.selectable_value(target.buying, true, "Buy");
     });
+    let key = QuoteKey {
+        slug: slug.clone(),
+        rank: None,
+        subtype: None,
+    };
+    account::order_form(ui, acc, &key, &name, owned, !*target.buying, live);
 }
 
 #[cfg(test)]
@@ -563,6 +672,14 @@ mod tests {
             ..Default::default()
         });
         mesa
+    }
+
+    #[test]
+    fn part_names_lose_the_set_name() {
+        assert_eq!(short_part_name("Ash Prime", "Ash Prime Neuroptics Blueprint"), "Neuroptics Blueprint");
+        assert_eq!(short_part_name("Ash Prime", "Ash Prime Blueprint"), "Blueprint");
+        assert_eq!(short_part_name("Ash Prime", "Ash Prime"), "Ash Prime");
+        assert_eq!(short_part_name("Ash Prime", "Forma Blueprint"), "Forma Blueprint");
     }
 
     #[test]

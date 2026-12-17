@@ -1,9 +1,9 @@
-use std::collections::HashMap;
-
+use ahash::AHashMap;
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
 
-use super::widgets::{self, ACCENT, MUTED, ROW_H, fmt_num, fmt_plat};
+use super::widgets::{self, ACCENT, MUTED, ROW_H, SearchQuery, cmp_ignore_case, fmt_num, fmt_plat};
+use super::account::{self, QuoteKey};
 use super::{Shared, art};
 use crate::model::{Item, Model};
 
@@ -16,7 +16,12 @@ enum Sort {
 }
 
 pub struct State {
+    /// Set by `App` when the underlying `Model` changes (triggers full rebuild).
     pub dirty: bool,
+    qty_dirty: bool,
+    counts_dirty: bool,
+    filter_dirty: bool,
+    sort_dirty: bool,
     search: String,
     category: Option<&'static str>,
     tradable_only: bool,
@@ -29,12 +34,19 @@ pub struct State {
     view: Vec<usize>,
     /// Quantity shown for each entry of `model.items`, after `spares_only`.
     qty: Vec<u64>,
+    /// Cached per-category entry counts for the sidebar (rebuilt only on counts_dirty).
+    category_counts: Vec<(&'static str, usize)>,
+    total_count: usize,
 }
 
 impl Default for State {
     fn default() -> Self {
         Self {
             dirty: true,
+            qty_dirty: true,
+            counts_dirty: true,
+            filter_dirty: true,
+            sort_dirty: true,
             search: String::new(),
             category: None,
             tradable_only: false,
@@ -44,6 +56,8 @@ impl Default for State {
             selected: None,
             view: Vec::new(),
             qty: Vec::new(),
+            category_counts: Vec::new(),
+            total_count: 0,
         }
     }
 }
@@ -58,8 +72,14 @@ fn total(it: &Item, qty: u64) -> Option<f64> {
 }
 
 /// Copies of an arcane that make one at `rank`: 1, 3, 6, 10, 15, 21.
-fn arcane_copies(rank: u64) -> u64 {
+pub(super) fn arcane_copies(rank: u64) -> u64 {
     (rank + 1) * (rank + 2) / 2
+}
+
+/// Each item's spare quantity: holds back one copy of every mod (from the
+/// highest ranked stack) and enough copies of every arcane for one at max rank.
+pub(super) fn spare_quantities(items: &[Item]) -> Vec<u64> {
+    quantities(items, true)
 }
 
 /// Each item's quantity after `spares_only`, which holds back one copy of every mod,
@@ -70,14 +90,14 @@ fn quantities(items: &[Item], spares_only: bool) -> Vec<u64> {
         return qty;
     }
     // Rivens share a path, so the name (which names the weapon) is part of the key.
-    let mut groups: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
+    let mut groups: AHashMap<(&str, &str), Vec<usize>> = AHashMap::with_capacity(512);
     for (i, it) in items.iter().enumerate() {
         if matches!(it.row.category, "Mods" | "Arcanes") {
             groups.entry((&it.row.path, &it.row.name)).or_default().push(i);
         }
     }
     for mut stacks in groups.into_values() {
-        stacks.sort_by_key(|&i| std::cmp::Reverse(items[i].row.rank));
+        stacks.sort_unstable_by_key(|&i| std::cmp::Reverse(items[i].row.rank));
         let first = &items[stacks[0]].row;
         if first.category == "Mods" {
             qty[stacks[0]] -= 1;
@@ -106,39 +126,74 @@ fn quantities(items: &[Item], spares_only: bool) -> Vec<u64> {
 
 impl State {
     fn rebuild(&mut self, model: &Model) {
-        self.dirty = false;
+        if self.dirty {
+            self.dirty = false;
+            self.qty_dirty = true;
+            self.counts_dirty = true;
+            self.filter_dirty = true;
+            self.sort_dirty = true;
+        }
         let items = &model.items;
-        self.qty = quantities(items, self.spares_only);
-        self.view = (0..items.len())
-            .filter(|&i| {
+        if self.qty_dirty {
+            self.qty_dirty = false;
+            self.qty = quantities(items, self.spares_only);
+            self.counts_dirty = true;
+            self.filter_dirty = true;
+        }
+        if self.counts_dirty {
+            self.counts_dirty = false;
+            let mut counts_map: AHashMap<&'static str, usize> = AHashMap::with_capacity(32);
+            let mut total_count = 0usize;
+            for (it, &q) in items.iter().zip(&self.qty) {
+                if q == 0 || self.tradable_only && !it.row.tradable {
+                    continue;
+                }
+                *counts_map.entry(it.row.category).or_default() += 1;
+                total_count += 1;
+            }
+            let mut counts: Vec<(&'static str, usize)> = counts_map.into_iter().collect();
+            counts.sort_unstable();
+            self.category_counts = counts;
+            self.total_count = total_count;
+            self.filter_dirty = true;
+        }
+        if self.filter_dirty {
+            self.filter_dirty = false;
+            let query = SearchQuery::new(&self.search);
+            self.view.clear();
+            self.view.extend((0..items.len()).filter(|&i| {
                 let r = &items[i].row;
                 self.qty[i] > 0
                     && (!self.tradable_only || r.tradable)
                     && self.category.is_none_or(|c| c == r.category)
-                    && widgets::matches(&r.name, &self.search)
-            })
-            .collect();
-        let qty = &self.qty;
-        self.view.sort_by(|&ai, &bi| {
-            let (a, b) = (&items[ai], &items[bi]);
-            let ord = match self.sort {
-                Sort::Name => a.row.name.to_lowercase().cmp(&b.row.name.to_lowercase()),
-                Sort::Count => qty[ai].cmp(&qty[bi]),
-                Sort::Price => price(a).unwrap_or(-1.0).total_cmp(&price(b).unwrap_or(-1.0)),
-                Sort::Total => total(a, qty[ai])
-                    .unwrap_or(-1.0)
-                    .total_cmp(&total(b, qty[bi]).unwrap_or(-1.0)),
-            }
-            .then_with(|| a.row.name.cmp(&b.row.name));
-            if self.descending { ord.reverse() } else { ord }
-        });
+                    && query.matches(&r.name)
+            }));
+            self.sort_dirty = true;
+        }
+        if self.sort_dirty {
+            self.sort_dirty = false;
+            let qty = &self.qty;
+            self.view.sort_unstable_by(|&ai, &bi| {
+                let (a, b) = (&items[ai], &items[bi]);
+                let ord = match self.sort {
+                    Sort::Name => cmp_ignore_case(&a.row.name, &b.row.name),
+                    Sort::Count => qty[ai].cmp(&qty[bi]),
+                    Sort::Price => price(a).unwrap_or(-1.0).total_cmp(&price(b).unwrap_or(-1.0)),
+                    Sort::Total => total(a, qty[ai])
+                        .unwrap_or(-1.0)
+                        .total_cmp(&total(b, qty[bi]).unwrap_or(-1.0)),
+                }
+                .then_with(|| a.row.name.cmp(&b.row.name));
+                if self.descending { ord.reverse() } else { ord }
+            });
+        }
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, shared: &mut Shared) {
         let Some(model) = shared.model.as_ref() else {
             return;
         };
-        if self.dirty {
+        if self.dirty || self.qty_dirty || self.counts_dirty || self.filter_dirty || self.sort_dirty {
             self.rebuild(model);
         }
 
@@ -150,7 +205,7 @@ impl State {
                 .frame(widgets::side_frame())
                 .show(ui, |ui| {
                     widgets::heading(ui, "Categories");
-                    self.categories(ui, model);
+                    self.categories(ui);
                 });
         }
         let selected = self.selected.and_then(|i| model.items.get(i)).cloned();
@@ -161,16 +216,17 @@ impl State {
                 .size_range(225.0..=375.0)
                 .frame(widgets::side_frame())
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::eyebrow(ui, "Item details");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("✕").on_hover_text("Close").clicked() {
-                                self.selected = None;
-                            }
-                        });
-                    });
+                    if widgets::inspector_header(ui, "Item details") {
+                        self.selected = None;
+                    }
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         widgets::item_details(ui, &item, shared);
+                        if item.row.tradable
+                            && let Some(key) = &item.market
+                        {
+                            let key = QuoteKey::from(key);
+                            account::sell_box(ui, &mut shared.account, &key, &item.row.name, item.row.count);
+                        }
                     });
                 });
         }
@@ -178,39 +234,37 @@ impl State {
         let Some(model) = shared.model.as_ref() else {
             return;
         };
-        egui::CentralPanel::default()
-            .frame(widgets::central_frame())
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(self.category.unwrap_or("All items"))
-                            .font(widgets::display_font(23.0)),
-                    );
-                    widgets::chip(ui, &fmt_num(self.view.len() as u64), MUTED);
-                    if compact {
-                        ui.menu_button("Filters", |ui| {
-                            ui.set_min_width(175.0);
-                            self.categories(ui, model);
-                        });
-                    }
-                });
-                self.dirty |= widgets::search_box(
-                    ui,
-                    &mut self.search,
-                    "Search inventory",
-                    ui.available_width().min(480.0),
+        widgets::workspace(ui, 980.0, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(self.category.unwrap_or("All items"))
+                        .font(widgets::display_font(23.0)),
                 );
-                ui.add_space(4.0);
-                self.table(ui, model);
+                widgets::chip(ui, &fmt_num(self.view.len() as u64), MUTED);
+                if compact {
+                    ui.menu_button("Filters", |ui| {
+                        ui.set_min_width(175.0);
+                        self.categories(ui);
+                    });
+                }
             });
+            self.filter_dirty |= widgets::search_box(
+                ui,
+                &mut self.search,
+                "Search inventory",
+                ui.available_width().min(480.0),
+            );
+            ui.add_space(4.0);
+            self.table(ui, model);
+        });
     }
 
-    fn categories(&mut self, ui: &mut egui::Ui, model: &Model) {
+    fn categories(&mut self, ui: &mut egui::Ui) {
         if ui
             .checkbox(&mut self.tradable_only, "Only tradable items")
             .changed()
         {
-            self.dirty = true;
+            self.counts_dirty = true;
         }
         if ui
             .checkbox(&mut self.spares_only, "Only spare mods")
@@ -220,23 +274,12 @@ impl State {
             )
             .changed()
         {
-            self.dirty = true;
+            self.qty_dirty = true;
         }
         ui.add_space(6.0);
         ui.separator();
-        let mut counts: Vec<(&'static str, usize)> = Vec::new();
-        let qty = quantities(&model.items, self.spares_only);
-        for (it, &q) in model.items.iter().zip(&qty) {
-            if q == 0 || self.tradable_only && !it.row.tradable {
-                continue;
-            }
-            match counts.iter_mut().find(|(c, _)| *c == it.row.category) {
-                Some((_, n)) => *n += 1,
-                None => counts.push((it.row.category, 1)),
-            }
-        }
-        counts.sort();
-        let total = counts.iter().map(|(_, n)| n).sum();
+        let total = self.total_count;
+        let mut clicked_cat: Option<Option<&'static str>> = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             let mut entry = |ui: &mut egui::Ui, cat: Option<&'static str>, label: &str, n: usize| {
                 let active = self.category == cat;
@@ -277,15 +320,18 @@ impl State {
                     MUTED,
                 );
                 if resp.clicked() {
-                    self.category = cat;
-                    self.dirty = true;
+                    clicked_cat = Some(cat);
                 }
             };
             entry(ui, None, "All items", total);
-            for (c, n) in counts {
+            for &(c, n) in &self.category_counts {
                 entry(ui, Some(c), c, n);
             }
         });
+        if let Some(cat) = clicked_cat {
+            self.category = cat;
+            self.filter_dirty = true;
+        }
     }
 
     fn table(&mut self, ui: &mut egui::Ui, model: &Model) {
@@ -356,7 +402,7 @@ impl State {
             self.selected = if self.selected == Some(i) { None } else { Some(i) };
         }
         if resort {
-            self.dirty = true;
+            self.sort_dirty = true;
         }
     }
 }
@@ -393,7 +439,6 @@ mod tests {
                 path: "/X".into(),
             },
             price: None,
-            ducats: None,
             market: None,
         }
     }

@@ -45,22 +45,22 @@ fn cache_path(path: &str) -> PathBuf {
 }
 
 /// Reads the icon from the disk cache, downloading it first when missing.
+/// Decodes the image exactly once even on a cache miss.
 fn load(path: &str) -> Result<ColorImage> {
     let file = cache_path(path);
-    let bytes = match std::fs::read(&file) {
-        Ok(b) => b,
+    let im = match std::fs::read(&file) {
+        Ok(b) => image::load_from_memory(&b)?.into_rgba8(),
         Err(_) => {
             let bytes = crate::catalog::fetch(&format!("{BASE_URL}{path}"))?;
-            // Check that it decodes before caching it.
-            image::load_from_memory(&bytes)?;
+            // Decode once: validates before caching and reuses the decoded pixels.
+            let im = image::load_from_memory(&bytes)?.into_rgba8();
             if let Some(dir) = file.parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            std::fs::write(&file, &bytes)?;
-            bytes
+            let _ = std::fs::write(&file, &bytes);
+            im
         }
     };
-    let im = image::load_from_memory(&bytes)?.into_rgba8();
     let size = [im.width() as usize, im.height() as usize];
     Ok(ColorImage::from_rgba_unmultiplied(size, &im))
 }
@@ -131,7 +131,7 @@ mod tests {
     fn downloads_weapon_icon() {
         let im = super::load("/Lotus/Interface/Icons/StoreIcons/Weapons/SecondaryWeapons/Weapons/MaraDetron.png")
             .unwrap();
-        let [w, h] = im.size();
+        let [w, h] = im.resolution();
         assert!(w > 64 && h > 64, "{w}x{h}");
     }
 }

@@ -1,13 +1,12 @@
 //! Owned relics with their run value, and how much each helps finish the
 //! prime sets you started.
 
-use std::collections::HashMap;
-
+use ahash::AHashMap;
 use eframe::egui::{self, Color32, Margin, RichText};
 use egui_extras::{Column, TableBuilder};
 
 use super::Shared;
-use super::widgets::{self, ACCENT, BAD, GOOD, MUTED, RAISED, ROW_H, fmt_num, fmt_plat};
+use super::widgets::{self, ACCENT, BAD, GOOD, MUTED, RAISED, ROW_H, SearchQuery, fmt_num, fmt_plat};
 use crate::catalog::Refinement;
 use crate::market;
 use crate::model::{Model, RelicGroup};
@@ -56,11 +55,14 @@ pub struct State {
     sort: Sort,
     descending: bool,
     /// Part path to the sets that want it, as (index into `model.sets`, need).
-    needs: HashMap<String, Vec<(usize, Need)>>,
+    needs: AHashMap<String, Vec<(usize, Need)>>,
     /// Per relic, in `model.relics` order, the plan for each refinement.
     plans: Vec<[Plan; 4]>,
+    /// Cached sorted list of eras present in `model.relics`.
+    eras: Vec<String>,
     /// Index into `model.relics`.
     selected: Option<usize>,
+    inspecting: bool,
     /// The refinement whose chances the detail panel shows, when the
     /// player picked one. Otherwise it shows the best one they own.
     refinement: Option<usize>,
@@ -77,9 +79,11 @@ impl Default for State {
             only_needed: false,
             sort: Sort::Value,
             descending: true,
-            needs: HashMap::new(),
+            needs: AHashMap::new(),
             plans: Vec::new(),
+            eras: Vec::new(),
             selected: None,
+            inspecting: false,
             refinement: None,
             view: Vec::new(),
         }
@@ -87,9 +91,10 @@ impl Default for State {
 }
 
 /// Search matches the relic name or any item it drops.
-fn relic_matches(g: &RelicGroup, search: &str) -> bool {
-    widgets::matches(&format!("{} relic", g.title), search)
-        || g.drops.iter().any(|d| widgets::matches(&d.name, search))
+fn relic_matches(g: &RelicGroup, query: &SearchQuery) -> bool {
+    query.is_empty()
+        || query.matches_multi(&[&g.title, "relic"])
+        || g.drops.iter().any(|d| query.matches(&d.name))
 }
 
 fn era_order(era: &str) -> usize {
@@ -151,21 +156,29 @@ impl State {
                 plans
             })
             .collect();
+        self.eras.clear();
+        for g in &model.relics {
+            if !self.eras.iter().any(|e| e == &g.era) {
+                self.eras.push(g.era.clone());
+            }
+        }
+        self.eras.sort_unstable_by_key(|e| era_order(e));
         self.refilter(model);
     }
 
     fn refilter(&mut self, model: &Model) {
         let relics = &model.relics;
+        let query = SearchQuery::new(&self.search);
         let mut view: Vec<usize> = (0..relics.len())
             .filter(|&i| {
                 let g = &relics[i];
                 self.era.as_ref().is_none_or(|e| *e == g.era)
                     && (!self.hide_vaulted || !g.vaulted)
                     && (!self.only_needed || self.plan(i, g).chance > 0.0)
-                    && relic_matches(g, &self.search)
+                    && relic_matches(g, &query)
             })
             .collect();
-        view.sort_by(|&ia, &ib| {
+        view.sort_unstable_by(|&ia, &ib| {
             let (a, b) = (&relics[ia], &relics[ib]);
             let by_name = era_order(&a.era)
                 .cmp(&era_order(&b.era))
@@ -201,26 +214,34 @@ impl State {
             self.rebuild(model);
         }
 
-        egui::Panel::left("relic-list")
-            .resizable(true)
-            .default_size(450.0)
-            .size_range(360.0..=(ui.available_width() - 430.0).max(360.0))
-            .frame(widgets::side_frame())
-            .show(ui, |ui| self.list(ui, model));
+        let compact = ui.available_width() < 880.0;
+        if compact && (!self.inspecting || self.selected.is_none()) {
+            widgets::workspace(ui, 680.0, |ui| self.list(ui, model));
+            return;
+        }
+        if !compact {
+            egui::Panel::left("relic-list")
+                .resizable(true)
+                .default_size(450.0)
+                .size_range(365.0..=(ui.available_width() - 490.0).clamp(365.0, 550.0))
+                .frame(widgets::side_frame())
+                .show(ui, |ui| self.list(ui, model));
+        }
 
-        egui::CentralPanel::default()
-            .frame(widgets::central_frame())
-            .show(ui, |ui| match self.selected {
-                Some(i) if i < model.relics.len() => {
-                    egui::ScrollArea::vertical().show(ui, |ui| self.details(ui, i, model));
+        widgets::workspace(ui, 860.0, |ui| match self.selected {
+            Some(i) if i < model.relics.len() => {
+                if compact && ui.button("‹  Owned relics").clicked() {
+                    self.inspecting = false;
                 }
-                _ => {
-                    ui.add_space(60.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("No relics match").color(MUTED));
-                    });
-                }
-            });
+                egui::ScrollArea::vertical().show(ui, |ui| self.details(ui, i, model));
+            }
+            _ => {
+                ui.add_space(60.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new("No relics match").color(MUTED));
+                });
+            }
+        });
     }
 
     fn list(&mut self, ui: &mut egui::Ui, model: &Model) {
@@ -235,16 +256,13 @@ impl State {
         }
         let mut refilter = false;
         ui.horizontal_wrapped(|ui| {
-            let mut eras: Vec<&str> = model.relics.iter().map(|g| g.era.as_str()).collect();
-            eras.sort_by_key(|e| era_order(e));
-            eras.dedup();
             egui::ComboBox::from_id_salt("relic-era")
                 .selected_text(self.era.as_deref().unwrap_or("All eras"))
                 .show_ui(ui, |ui| {
                     refilter |= ui.selectable_value(&mut self.era, None, "All eras").changed();
-                    for e in eras {
+                    for e in &self.eras {
                         refilter |= ui
-                            .selectable_value(&mut self.era, Some(e.to_owned()), e)
+                            .selectable_value(&mut self.era, Some(e.clone()), e.as_str())
                             .changed();
                     }
                 });
@@ -304,16 +322,15 @@ impl State {
                         }
                     });
                     row.col(|ui| {
-                        let refinements = Refinement::ALL
-                            .iter()
-                            .zip(g.owned)
-                            .filter(|(_, n)| *n > 0)
-                            .map(|(q, n)| format!("{n} {}", q.label()))
-                            .collect::<Vec<_>>()
-                            .join("\n");
                         ui.with_layout(right, |ui| {
                             ui.label(RichText::new(fmt_num(g.total_owned())).monospace())
-                                .on_hover_text(refinements);
+                                .on_hover_ui(|ui| {
+                                    for (q, n) in Refinement::ALL.iter().zip(g.owned) {
+                                        if n > 0 {
+                                            ui.label(format!("{n} {}", q.label()));
+                                        }
+                                    }
+                                });
                         });
                     });
                     row.col(|ui| {
@@ -329,12 +346,14 @@ impl State {
                         ui.with_layout(right, |ui| {
                             if plan.chance > 0.0 {
                                 ui.label(RichText::new(fmt_plat(plan.total())).monospace().color(GOOD))
-                                    .on_hover_text(format!(
-                                        "Incomplete sets {}\nNext copies {}\n{:.0}% chance of a part your sets need",
-                                        fmt_plat(plan.incomplete),
-                                        fmt_plat(plan.complete),
-                                        plan.chance
-                                    ));
+                                    .on_hover_ui(|ui| {
+                                        ui.label(format!(
+                                            "Incomplete sets {}\nNext copies {}\n{:.0}% chance of a part your sets need",
+                                            fmt_plat(plan.incomplete),
+                                            fmt_plat(plan.complete),
+                                            plan.chance
+                                        ));
+                                    });
                             } else {
                                 ui.label(RichText::new("–").monospace().color(MUTED));
                             }
@@ -351,11 +370,12 @@ impl State {
                     }
                 });
             });
-        if let Some(i) = clicked
-            && self.selected != Some(i)
-        {
-            self.selected = Some(i);
-            self.refinement = None;
+        if let Some(i) = clicked {
+            self.inspecting = true;
+            if self.selected != Some(i) {
+                self.selected = Some(i);
+                self.refinement = None;
+            }
         }
         if refilter {
             self.refilter(model);
@@ -387,8 +407,8 @@ impl State {
         widgets::eyebrow(ui, "Value per run, by refinement");
         let mut picked = None;
         // Two cards a row when the panel is narrow.
-        let per_row = if ui.available_width() < 440.0 { 2 } else { 4 };
-        for (r, chunk) in (0..4).collect::<Vec<_>>().chunks(per_row).enumerate() {
+        let per_row = if ui.available_width() < 500.0 { 2 } else { 4 };
+        for (r, chunk) in [0usize, 1, 2, 3].chunks(per_row).enumerate() {
             if r > 0 {
                 ui.add_space(ui.spacing().item_spacing.x);
             }
@@ -425,110 +445,107 @@ impl State {
         widgets::heading(ui, "Reward pool");
         let right = egui::Layout::right_to_left(egui::Align::Center);
         // A narrow panel drops the rarity column and colors item names instead.
-        let wide = ui.available_width() >= 480.0;
+        let wide = ui.available_width() >= 610.0;
         let item_width = (ui.available_width() * 0.32).clamp(100.0, 240.0);
-        // Scrolls sideways when the panel is too narrow for every column.
-        egui::ScrollArea::horizontal().id_salt("drops-scroll").show(ui, |ui| {
-            let mut table = TableBuilder::new(ui)
-                .id_salt("drops")
-                .striped(true)
-                .vscroll(false)
-                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(Column::exact(item_width).clip(true));
-            if wide {
-                table = table.column(Column::exact(75.0));
-            }
-            table
-                .columns(Column::exact(52.0), 3)
-                .column(Column::remainder().at_least(70.0).clip(true))
-                .header(ROW_H, |mut h| {
+        let mut table = TableBuilder::new(ui)
+            .id_salt("drops")
+            .striped(true)
+            .vscroll(false)
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .column(Column::exact(item_width).clip(true));
+        if wide {
+            table = table.column(Column::exact(75.0));
+        }
+        table
+            .columns(Column::exact(52.0), 3)
+            .column(Column::remainder().at_least(70.0).clip(true))
+            .header(ROW_H, |mut h| {
+                h.col(|ui| {
+                    ui.label(RichText::new("Item").color(MUTED).strong());
+                });
+                if wide {
                     h.col(|ui| {
-                        ui.label(RichText::new("Item").color(MUTED).strong());
+                        ui.label(RichText::new("Rarity").color(MUTED).strong());
                     });
-                    if wide {
-                        h.col(|ui| {
-                            ui.label(RichText::new("Rarity").color(MUTED).strong());
-                        });
-                    }
+                }
+                h.col(|ui| {
+                    ui.with_layout(right, |ui| {
+                        ui.label(RichText::new("Chance").color(MUTED).strong());
+                    });
+                })
+                .1
+                .on_hover_text(format!(
+                    "Drop chance from a {} relic",
+                    Refinement::ALL[qi].label().to_lowercase()
+                ));
+                for label in ["Price", "Owned"] {
                     h.col(|ui| {
                         ui.with_layout(right, |ui| {
-                            ui.label(RichText::new("Chance").color(MUTED).strong());
+                            ui.label(RichText::new(label).color(MUTED).strong());
                         });
-                    })
-                    .1
-                    .on_hover_text(format!(
-                        "Drop chance from a {} relic",
-                        Refinement::ALL[qi].label().to_lowercase()
-                    ));
-                    for label in ["Price", "Owned"] {
-                        h.col(|ui| {
-                            ui.with_layout(right, |ui| {
-                                ui.label(RichText::new(label).color(MUTED).strong());
-                            });
-                        });
-                    }
-                    h.col(|ui| {
-                        ui.add_space(12.0);
-                        ui.label(RichText::new("Needed by").color(MUTED).strong());
-                    })
-                    .1
-                    .on_hover_text("The prime sets of yours that miss this part");
+                    });
+                }
+                h.col(|ui| {
+                    ui.add_space(12.0);
+                    ui.label(RichText::new("Needed by").color(MUTED).strong());
                 })
-                .body(|mut body| {
-                    for d in &g.drops {
-                        let needs = self.needs.get(&d.path).map(Vec::as_slice).unwrap_or(&[]);
-                        body.row(ROW_H, |mut row| {
-                            row.col(|ui| {
-                                let name = if d.count > 1 {
-                                    format!("{} ×{}", d.name, d.count)
-                                } else {
-                                    d.name.clone()
-                                };
-                                if wide {
-                                    ui.label(name);
-                                } else {
-                                    ui.label(RichText::new(name).color(widgets::rarity_color(d.rarity)))
-                                        .on_hover_text(d.rarity.label());
-                                }
-                            });
+                .1
+                .on_hover_text("The prime sets of yours that miss this part");
+            })
+            .body(|mut body| {
+                for d in &g.drops {
+                    let needs = self.needs.get(&d.path).map(Vec::as_slice).unwrap_or(&[]);
+                    body.row(ROW_H, |mut row| {
+                        row.col(|ui| {
+                            let name = if d.count > 1 {
+                                format!("{} ×{}", d.name, d.count)
+                            } else {
+                                d.name.clone()
+                            };
                             if wide {
-                                row.col(|ui| {
-                                    widgets::chip(ui, d.rarity.label(), widgets::rarity_color(d.rarity));
-                                });
+                                ui.add(egui::Label::new(name).truncate());
+                            } else {
+                                ui.add(egui::Label::new(RichText::new(&name).color(widgets::rarity_color(d.rarity))).truncate())
+                                    .on_hover_text(format!("{name} · {}", d.rarity.label()));
                             }
+                        });
+                        if wide {
                             row.col(|ui| {
-                                ui.with_layout(right, |ui| {
-                                    ui.label(RichText::new(format!("{:.1}%", d.chance[qi])).monospace());
-                                });
+                                widgets::chip(ui, d.rarity.label(), widgets::rarity_color(d.rarity));
                             });
-                            row.col(|ui| {
-                                ui.with_layout(right, |ui| {
-                                    let p = d
-                                        .price
-                                        .and_then(|p| p.value())
-                                        .map(fmt_plat)
-                                        .unwrap_or_else(|| "–".into());
-                                    ui.label(RichText::new(p).monospace().color(ACCENT));
-                                });
-                            });
-                            row.col(|ui| {
-                                ui.with_layout(right, |ui| {
-                                    let c = if d.owned > 0 {
-                                        widgets::TEXT
-                                    } else {
-                                        Color32::from_gray(90)
-                                    };
-                                    ui.label(RichText::new(fmt_num(d.owned)).monospace().color(c));
-                                });
-                            });
-                            row.col(|ui| {
-                                ui.add_space(12.0);
-                                needed_by(ui, needs, model);
+                        }
+                        row.col(|ui| {
+                            ui.with_layout(right, |ui| {
+                                ui.label(RichText::new(format!("{:.1}%", d.chance[qi])).monospace());
                             });
                         });
-                    }
-                });
-        });
+                        row.col(|ui| {
+                            ui.with_layout(right, |ui| {
+                                let p = d
+                                    .price
+                                    .and_then(|p| p.value())
+                                    .map(fmt_plat)
+                                    .unwrap_or_else(|| "–".into());
+                                ui.label(RichText::new(p).monospace().color(ACCENT));
+                            });
+                        });
+                        row.col(|ui| {
+                            ui.with_layout(right, |ui| {
+                                let c = if d.owned > 0 {
+                                    widgets::TEXT
+                                } else {
+                                    Color32::from_gray(90)
+                                };
+                                ui.label(RichText::new(fmt_num(d.owned)).monospace().color(c));
+                            });
+                        });
+                        row.col(|ui| {
+                            ui.add_space(12.0);
+                            needed_by(ui, needs, model);
+                        });
+                    });
+                }
+            });
     }
 }
 
@@ -580,27 +597,24 @@ fn needed_by(ui: &mut egui::Ui, needs: &[(usize, Need)], model: &Model) {
         ui.label(RichText::new("–").color(MUTED));
         return;
     };
-    let full = needs
-        .iter()
-        .map(|(i, n)| {
-            format!(
-                "{} · {}",
-                model.sets[*i].name,
-                if *n == Need::Incomplete {
-                    "Missing"
-                } else {
-                    "Next copy"
-                }
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
     let label = if needs.len() == 1 {
         model.sets[*first].name.clone()
     } else {
         format!("{} +{}", model.sets[*first].name, needs.len() - 1)
     };
-    ui.add(egui::Label::new(label).truncate()).on_hover_text(full);
+    ui.add(egui::Label::new(label).truncate()).on_hover_ui(|ui| {
+        for &(i, n) in needs {
+            ui.label(format!(
+                "{} · {}",
+                model.sets[i].name,
+                if n == Need::Incomplete {
+                    "Missing"
+                } else {
+                    "Next copy"
+                }
+            ));
+        }
+    });
     if ui.available_width() > 60.0 {
         match need {
             Need::Incomplete => widgets::chip(ui, "Missing", ACCENT),
@@ -622,8 +636,8 @@ mod tests {
     fn saved_inventory_plan() {
         let cat = Catalog::load(false).unwrap();
         let prices = PriceBook::load(false).ok();
-        let raw = crate::api::load_saved().unwrap();
-        let inv = crate::inventory::parse(&raw, &cat);
+        let raw = crate::api::load_saved_bytes().unwrap();
+        let inv = crate::inventory::parse_bytes(&raw, &cat).unwrap();
         let model = Model::new(&inv, &cat, prices.as_ref());
         let mut state = State {
             only_needed: true,

@@ -1,28 +1,64 @@
+use std::borrow::Cow;
+
 use eframe::egui::{self, Color32, RichText};
 use egui_extras::{Column, TableBuilder};
 
-use super::widgets::{self, MUTED, ROW_H, TEXT, fmt_num};
+use super::widgets::{self, MUTED, ROW_H, SearchQuery, TEXT, fmt_num};
 use crate::catalog::{self, Catalog};
 use crate::model::Model;
-use crate::world::{Fissure, FissureKind, Invasion, Place, Sortie, Tier, Trader, World, now_ms};
+use crate::world::{FissureKind, Invasion, Place, Sortie, Tier, Trader, World, now_ms};
 
 pub const TINT: Color32 = Color32::from_rgb(151, 198, 250);
 
+#[derive(Clone, Copy, PartialEq)]
+enum Sort {
+    Tier,
+    Kind,
+    Mission,
+    Node,
+    Faction,
+    Level,
+    Ends,
+}
+
+fn kind_rank(k: FissureKind) -> u8 {
+    match k {
+        FissureKind::Normal => 0,
+        FissureKind::SteelPath => 1,
+        FissureKind::Storm => 2,
+    }
+}
+
+fn kind_color(k: FissureKind) -> Color32 {
+    match k {
+        FissureKind::Normal => MUTED,
+        FissureKind::SteelPath => widgets::RARE,
+        FissureKind::Storm => TINT,
+    }
+}
+
 pub struct State {
-    kind: FissureKind,
-    tier: Option<Tier>,
+    sort: Sort,
+    descending: bool,
     search: String,
+    cached_query: SearchQuery,
     /// Hide tiers the player has no relics for.
     owned_only: bool,
+    /// Reusable index buffers so 1Hz ticks allocate zero Vecs.
+    open_buf: Vec<usize>,
+    rows_buf: Vec<usize>,
 }
 
 impl Default for State {
     fn default() -> Self {
         Self {
-            kind: FissureKind::Normal,
-            tier: None,
+            sort: Sort::Tier,
+            descending: false,
             search: String::new(),
+            cached_query: SearchQuery::new(""),
             owned_only: false,
+            open_buf: Vec::new(),
+            rows_buf: Vec::new(),
         }
     }
 }
@@ -85,22 +121,16 @@ fn place_text(p: &Place) -> String {
     }
 }
 
-fn item_name(catalog: Option<&Catalog>, path: &str) -> String {
-    catalog.map_or_else(|| catalog::pretty_path(path), |c| c.get(path).name)
+fn item_name<'a>(catalog: Option<&'a Catalog>, path: &'a str) -> Cow<'a, str> {
+    match catalog {
+        Some(c) => c.name(path),
+        None => Cow::Owned(catalog::pretty_path(path)),
+    }
 }
 
-/// Relics owned per era, by tier, for the tier buttons.
+/// Relics owned per era, by tier, for the tier buttons (precomputed on Model).
 fn relics_by_tier(model: Option<&Model>) -> Option<[u64; 6]> {
-    let model = model?;
-    let mut out = [0; 6];
-    for r in &model.relics {
-        for (i, t) in Tier::ALL.iter().enumerate() {
-            if t.takes(&r.era) {
-                out[i] += r.total_owned();
-            }
-        }
-    }
-    Some(out)
+    model.map(|m| m.stats.relics_by_tier)
 }
 
 impl State {
@@ -129,7 +159,7 @@ impl State {
         egui::Panel::right("world-side")
             .resizable(true)
             .default_size(340.0)
-            .size_range(280.0..=440.0)
+            .size_range(280.0..=(ui.available_width() - 625.0).clamp(280.0, 440.0))
             .frame(widgets::side_frame())
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
@@ -138,14 +168,12 @@ impl State {
                 });
             });
 
-        egui::CentralPanel::default()
-            .frame(widgets::central_frame())
-            .show(ui, |ui| {
-                if let Some(e) = input.error {
-                    ui.label(RichText::new(format!("{e}. Showing the last download.")).color(widgets::BAD));
-                }
-                self.fissures(ui, world, now, input.model, input.loading)
-            });
+        widgets::workspace(ui, 1180.0, |ui| {
+            if let Some(e) = input.error {
+                ui.label(RichText::new(format!("{e}. Showing the last download.")).color(widgets::BAD));
+            }
+            self.fissures(ui, world, now, input.model, input.loading)
+        });
     }
 
     fn fissures(
@@ -156,83 +184,81 @@ impl State {
         model: Option<&Model>,
         loading: bool,
     ) {
-        let open: Vec<&Fissure> = world.fissures.iter().filter(|f| f.expiry > now).collect();
+        self.open_buf.clear();
+        self.open_buf
+            .extend((0..world.fissures.len()).filter(|&i| world.fissures[i].expiry > now));
         let owned = relics_by_tier(model);
         let has_relics = |t: Tier| owned.is_none_or(|o| o[t as usize] > 0);
 
         ui.horizontal(|ui| {
             ui.label(RichText::new("Void fissures").font(widgets::display_font(23.0)));
+            ui.label(RichText::new(format!("{} open", self.open_buf.len())).color(MUTED));
             if loading {
                 ui.add(egui::Spinner::new().size(14.0));
             }
         });
         ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
-            for kind in [FissureKind::Normal, FissureKind::SteelPath, FissureKind::Storm] {
-                let n = open.iter().filter(|f| f.kind == kind).count();
-                let text = format!("{}  {n}", kind_label(kind));
-                if ui.selectable_label(self.kind == kind, text).clicked() {
-                    self.kind = kind;
-                }
-            }
-            ui.separator();
-            if ui.selectable_label(self.tier.is_none(), "All tiers").clicked() {
-                self.tier = None;
-            }
-            for t in Tier::ALL {
-                let n = open.iter().filter(|f| f.kind == self.kind && f.tier == t).count();
-                let active = self.tier == Some(t);
-                let label = RichText::new(format!("{}  {n}", t.label()))
-                    .color(if active { tier_color(t) } else { TEXT });
-                let mut resp = ui.selectable_label(active, label);
-                if let Some(o) = owned {
-                    resp = resp.on_hover_text(match t {
-                        Tier::Omnia => format!("Omnia fissures take any relic. You own {}.", fmt_num(o[t as usize])),
-                        _ => format!("You own {} {} relics.", fmt_num(o[t as usize]), t.label()),
-                    });
-                }
-                if resp.clicked() {
-                    self.tier = if active { None } else { Some(t) };
-                }
-            }
-        });
-        ui.horizontal(|ui| {
-            widgets::search_box(
+            if widgets::search_box(
                 ui,
                 &mut self.search,
                 "Search mission, node, planet or faction",
                 ui.available_width().min(420.0),
-            );
+            ) {
+                self.cached_query = SearchQuery::new(&self.search);
+            }
             if owned.is_some() {
                 ui.checkbox(&mut self.owned_only, "Only tiers I have relics for");
             }
         });
         ui.add_space(4.0);
 
-        let rows: Vec<&Fissure> = open
-            .into_iter()
-            .filter(|f| {
-                f.kind == self.kind
-                    && self.tier.is_none_or(|t| t == f.tier)
-                    && (!self.owned_only || has_relics(f.tier))
-                    && widgets::matches(
-                        &format!("{} {} {} {}", f.mission, f.place.node, f.place.planet, f.faction),
-                        &self.search,
-                    )
-            })
-            .collect();
-        if rows.is_empty() {
+        self.rows_buf.clear();
+        for &i in &self.open_buf {
+            let f = &world.fissures[i];
+            if (!self.owned_only || has_relics(f.tier))
+                && self.cached_query.matches_multi(&[
+                    &f.mission,
+                    &f.place.node,
+                    &f.place.planet,
+                    &f.faction,
+                ])
+            {
+                self.rows_buf.push(i);
+            }
+        }
+        if self.rows_buf.is_empty() {
             ui.add_space(18.0);
-            ui.label(RichText::new("No open fissures match your filters.").color(MUTED));
+            ui.label(RichText::new("No open fissures match your search.").color(MUTED));
             return;
         }
+        let fissures = &world.fissures;
+        let key = |i: usize| {
+            let f = &fissures[i];
+            (f.tier as u8, kind_rank(f.kind))
+        };
+        self.rows_buf.sort_by(|&a, &b| {
+            let (fa, fb) = (&fissures[a], &fissures[b]);
+            let ord = match self.sort {
+                Sort::Tier => key(a).cmp(&key(b)),
+                Sort::Kind => (kind_rank(fa.kind), fa.tier as u8).cmp(&(kind_rank(fb.kind), fb.tier as u8)),
+                Sort::Mission => widgets::cmp_ignore_case(&fa.mission, &fb.mission),
+                Sort::Node => widgets::cmp_ignore_case(&fa.place.node, &fb.place.node),
+                Sort::Faction => widgets::cmp_ignore_case(&fa.faction, &fb.faction),
+                Sort::Level => fa.levels.cmp(&fb.levels),
+                Sort::Ends => fa.expiry.cmp(&fb.expiry),
+            };
+            let ord = if self.descending { ord.reverse() } else { ord };
+            ord.then(fa.expiry.cmp(&fb.expiry))
+        });
 
-        let wide = ui.available_width() >= 760.0;
+        let wide = ui.available_width() >= 820.0;
         ui.style_mut().interaction.selectable_labels = false;
         let mut table = TableBuilder::new(ui)
             .striped(true)
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
             .column(Column::exact(86.0))
+            .column(Column::exact(104.0))
             .column(Column::remainder().at_least(110.0).clip(true))
             .column(Column::remainder().at_least(130.0).clip(true));
         if wide {
@@ -241,31 +267,26 @@ impl State {
         table
             .column(Column::exact(84.0))
             .header(ROW_H, |mut h| {
-                let head = |ui: &mut egui::Ui, text: &str, right: bool| {
-                    let layout = if right {
-                        egui::Layout::right_to_left(egui::Align::Center)
-                    } else {
-                        egui::Layout::left_to_right(egui::Align::Center)
-                    };
-                    ui.with_layout(layout, |ui| {
-                        ui.label(RichText::new(text.to_uppercase()).monospace().size(11.0).color(MUTED));
-                    });
-                };
-                h.col(|ui| head(ui, "Tier", false));
-                h.col(|ui| head(ui, "Mission", false));
-                h.col(|ui| head(ui, "Node", false));
+                let (sort, desc) = (&mut self.sort, &mut self.descending);
+                h.col(|ui| _ = widgets::sort_header(ui, "Tier", Sort::Tier, sort, desc, false));
+                h.col(|ui| _ = widgets::sort_header(ui, "Type", Sort::Kind, sort, desc, false));
+                h.col(|ui| _ = widgets::sort_header(ui, "Mission", Sort::Mission, sort, desc, false));
+                h.col(|ui| _ = widgets::sort_header(ui, "Node", Sort::Node, sort, desc, false));
                 if wide {
-                    h.col(|ui| head(ui, "Faction", false));
-                    h.col(|ui| head(ui, "Level", true))
+                    h.col(|ui| _ = widgets::sort_header(ui, "Faction", Sort::Faction, sort, desc, false));
+                    h.col(|ui| _ = widgets::sort_header(ui, "Level", Sort::Level, sort, desc, true))
                         .1
                         .on_hover_text("Enemy levels of the node. Steel Path adds 100.");
                 }
-                h.col(|ui| head(ui, "Ends in", true));
+                h.col(|ui| _ = widgets::sort_header(ui, "Ends in", Sort::Ends, sort, desc, true));
             })
             .body(|body| {
-                body.rows(34.0, rows.len(), |mut row| {
-                    let f = rows[row.index()];
+                body.rows(34.0, self.rows_buf.len(), |mut row| {
+                    let f = &world.fissures[self.rows_buf[row.index()]];
                     row.col(|ui| widgets::chip(ui, f.tier.label(), tier_color(f.tier)));
+                    row.col(|ui| {
+                        ui.label(RichText::new(kind_label(f.kind)).color(kind_color(f.kind)));
+                    });
                     row.col(|ui| {
                         ui.add(egui::Label::new(RichText::new(&f.mission).strong()).truncate());
                     });
@@ -375,18 +396,35 @@ fn trader(ui: &mut egui::Ui, t: &Trader, now: i64, catalog: Option<&Catalog>) {
     egui::CollapsingHeader::new(format!("{} items for sale", t.items.len()))
         .id_salt("baro-items")
         .show(ui, |ui| {
-            egui::Grid::new("baro")
-                .num_columns(3)
-                .striped(true)
-                .spacing([10.0, 4.0])
-                .show(ui, |ui| {
-                    for item in &t.items {
-                        ui.add(egui::Label::new(item_name(catalog, &item.path)).wrap());
-                        ui.label(RichText::new(format!("{} d", fmt_num(item.ducats))).monospace().color(widgets::RARE))
-                            .on_hover_text("Ducats");
-                        ui.label(RichText::new(format!("{} cr", fmt_num(item.credits))).monospace().color(MUTED))
-                            .on_hover_text("Credits");
-                        ui.end_row();
+            egui::ScrollArea::vertical()
+                .id_salt("baro-scroll")
+                .max_height(320.0)
+                .show_rows(ui, 22.0, t.items.len(), |ui, range| {
+                    for i in range {
+                        let item = &t.items[i];
+                        ui.horizontal(|ui| {
+                            let name = item_name(catalog, &item.path);
+                            ui.add(
+                                egui::Label::new(name.as_ref()).truncate(),
+                            )
+                            .on_hover_text(name.as_ref());
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new(format!("{} cr", fmt_num(item.credits)))
+                                        .monospace()
+                                        .size(12.0)
+                                        .color(MUTED),
+                                )
+                                .on_hover_text("Credits");
+                                ui.label(
+                                    RichText::new(format!("{} d", fmt_num(item.ducats)))
+                                        .monospace()
+                                        .size(12.0)
+                                        .color(widgets::RARE),
+                                )
+                                .on_hover_text("Ducats");
+                            });
+                        });
                     }
                 });
         });
@@ -394,13 +432,20 @@ fn trader(ui: &mut egui::Ui, t: &Trader, now: i64, catalog: Option<&Catalog>) {
 
 fn invasion(ui: &mut egui::Ui, inv: &Invasion, catalog: Option<&Catalog>) {
     let reward = |r: &[(String, u64)]| -> String {
-        r.iter()
-            .map(|(p, n)| {
-                let name = item_name(catalog, p);
-                if *n > 1 { format!("{n} × {name}") } else { name }
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
+        let mut out = String::new();
+        for (idx, (p, n)) in r.iter().enumerate() {
+            if idx > 0 {
+                out.push_str(", ");
+            }
+            let name = item_name(catalog, p);
+            if *n > 1 {
+                use std::fmt::Write;
+                let _ = write!(out, "{n} × {name}");
+            } else {
+                out.push_str(&name);
+            }
+        }
+        out
     };
     egui::Frame::new()
         .fill(widgets::RAISED)
@@ -426,13 +471,15 @@ fn invasion(ui: &mut egui::Ui, inv: &Invasion, catalog: Option<&Catalog>) {
                 3,
                 a.linear_multiply(0.8),
             );
-            resp.on_hover_text(format!(
-                "{} {:.0}%, {} {:.0}%",
-                inv.attacker,
-                inv.attacker_share * 100.0,
-                inv.defender,
-                (1.0 - inv.attacker_share) * 100.0
-            ));
+            resp.on_hover_ui(|ui| {
+                ui.label(format!(
+                    "{} {:.0}%, {} {:.0}%",
+                    inv.attacker,
+                    inv.attacker_share * 100.0,
+                    inv.defender,
+                    (1.0 - inv.attacker_share) * 100.0
+                ));
+            });
             let small = |t: String| RichText::new(t).size(12.5).color(MUTED);
             ui.columns(2, |cols| {
                 cols[0].add(egui::Label::new(small(reward(&inv.attacker_reward))).wrap());

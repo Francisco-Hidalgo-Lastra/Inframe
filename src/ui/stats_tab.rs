@@ -45,9 +45,7 @@ fn metric(ui: &mut egui::Ui, name: &str, value: String) {
 }
 
 pub fn show(ui: &mut egui::Ui, summary: &Summary, model: &Model) {
-    egui::CentralPanel::default()
-        .frame(widgets::central_frame())
-        .show(ui, |ui| {
+    widgets::workspace(ui, 1160.0, |ui| {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -63,17 +61,9 @@ pub fn show(ui: &mut egui::Ui, summary: &Summary, model: &Model) {
                         }
                     });
                     ui.add_space(16.0);
-                    let mut values = std::collections::BTreeMap::new();
-                    for item in &model.items {
-                        if item.row.tradable
-                            && let Some(v) = item.total_value()
-                        {
-                            *values.entry(item.row.category).or_insert(0.0) += v;
-                        }
-                    }
-                    let total: f64 = values.values().sum();
-                    let mut categories: Vec<_> = values.into_iter().collect();
-                    categories.sort_by(|a, b| b.1.total_cmp(&a.1));
+                    let stats = &model.stats;
+                    let total = stats.tradable_total_value;
+                    let categories = &stats.category_values;
 
                     ui.columns(2, |cols| {
                         for (i, col) in cols.iter_mut().enumerate() {
@@ -126,53 +116,27 @@ pub fn show(ui: &mut egui::Ui, summary: &Summary, model: &Model) {
                                         }
                                     } else {
                                         widgets::heading(ui, "Collection totals");
-                                        let ducats = model
-                                            .items
-                                            .iter()
-                                            .filter(|i| i.row.category == "Prime parts")
-                                            .filter_map(|i| i.ducats.map(|d| d * i.row.count))
-                                            .sum();
-                                        let ev = model
-                                            .relics
-                                            .iter()
-                                            .map(|g| {
-                                                g.ev.iter()
-                                                    .zip(g.owned)
-                                                    .map(|(v, n)| v * n as f64)
-                                                    .sum::<f64>()
-                                            })
-                                            .sum();
-                                        let set_value = model
-                                            .sets
-                                            .iter()
-                                            .filter_map(|s| {
-                                                s.price?.value().map(|v| v * s.complete as f64)
-                                            })
-                                            .sum();
                                         widgets::eyebrow(ui, "Prime sets");
                                         metric(
                                             ui,
                                             "Complete copies",
-                                            fmt_num(model.sets.iter().map(|s| s.complete).sum()),
+                                            fmt_num(stats.complete_sets),
                                         );
                                         metric(
                                             ui,
                                             "Incomplete sets",
-                                            fmt_num(
-                                                model.sets.iter().filter(|s| s.complete == 0).count()
-                                                    as u64,
-                                            ),
+                                            fmt_num(stats.incomplete_sets),
                                         );
-                                        metric(ui, "Complete set value", fmt_plat(set_value));
-                                        metric(ui, "Prime parts in ducats", fmt_num(ducats));
+                                        metric(ui, "Complete set value", fmt_plat(stats.complete_set_value));
+                                        metric(ui, "Prime parts in ducats", fmt_num(stats.prime_parts_ducats));
                                         ui.add_space(6.0);
                                         widgets::eyebrow(ui, "Relics");
                                         metric(
                                             ui,
                                             "Relics owned",
-                                            fmt_num(model.relics.iter().map(|g| g.total_owned()).sum()),
+                                            fmt_num(stats.total_relics_owned),
                                         );
-                                        metric(ui, "Expected value if opened", fmt_plat(ev));
+                                        metric(ui, "Expected value if opened", fmt_plat(stats.relics_ev));
                                     }
                                 });
                         }

@@ -1,12 +1,13 @@
 //! An overview of the market: trades that pay, prices on the move, and the
 //! history of one item.
 
-use std::collections::HashMap;
-
+use ahash::AHashMap;
+use egui_extras::{Column, TableBuilder};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, pos2, vec2};
 
-use super::sets_tab::order_list;
-use super::widgets::{self, ACCENT, BAD, GOOD, LINE, MUTED, PANEL, RAISED, TEXT, fmt_num, fmt_plat};
+use super::widgets::{
+    self, ACCENT, BAD, GOOD, LINE, MUTED, PANEL, RAISED, SearchQuery, TEXT, fmt_num, fmt_plat,
+};
 use super::{Live, Shared};
 use crate::catalog::Catalog;
 use crate::market;
@@ -92,10 +93,12 @@ struct Line {
     entry: usize,
     cells: Vec<(String, Color32)>,
     hint: String,
+    spark_color: Color32,
 }
 
 pub struct State {
     pub dirty: bool,
+    pub owned_dirty: bool,
     search: String,
     category: Option<Category>,
     /// Minimum mean sales per day over the last week.
@@ -103,9 +106,9 @@ pub struct State {
     lines: [Vec<Line>; 5],
     expanded: Option<Card>,
     /// Owned copies per history entry.
-    owned: HashMap<usize, u64>,
+    owned: AHashMap<usize, u64>,
     /// Set entry to its parts, as (entry, copies needed).
-    set_parts: HashMap<usize, Vec<(usize, u64)>>,
+    set_parts: AHashMap<usize, Vec<(usize, u64)>>,
     /// Index into `History::entries`.
     selected: Option<usize>,
 }
@@ -114,13 +117,14 @@ impl Default for State {
     fn default() -> Self {
         Self {
             dirty: true,
+            owned_dirty: true,
             search: String::new(),
             category: None,
             min_sales: 3,
             lines: Default::default(),
             expanded: None,
-            owned: HashMap::new(),
-            set_parts: HashMap::new(),
+            owned: AHashMap::new(),
+            set_parts: AHashMap::new(),
             selected: None,
         }
     }
@@ -176,6 +180,7 @@ fn change_lines(moves: &[(usize, Change)]) -> Vec<Line> {
                 plat(c.now),
                 c.sales
             ),
+            spark_color: tone(c.ratio()),
         })
         .collect()
 }
@@ -183,8 +188,9 @@ fn change_lines(moves: &[(usize, Change)]) -> Vec<Line> {
 impl State {
     fn rebuild(&mut self, h: &History, cat: Option<&Catalog>, model: Option<&Model>) {
         self.dirty = false;
+        let query = SearchQuery::new(&self.search);
         let shown = |e: &Entry| {
-            self.category.is_none_or(|c| e.category == c) && widgets::matches(&e.title(), &self.search)
+            self.category.is_none_or(|c| e.category == c) && query.matches(&e.cached_title)
         };
         let keep = |e: &Entry| shown(e) && e.daily_sales() >= self.min_sales as f32;
 
@@ -215,6 +221,7 @@ impl State {
                             plat(d.parts_price)
                         )
                     },
+                    spark_color: MUTED,
                 }
             })
             .collect();
@@ -224,15 +231,18 @@ impl State {
         let mut falling: Vec<_> = moves.iter().copied().filter(|m| m.1.ratio() < 0.0).collect();
         falling.reverse();
 
-        self.owned.clear();
-        for item in model.into_iter().flat_map(|m| &m.items) {
-            if let Some(i) = item
-                .market
-                .as_ref()
-                .filter(|_| item.row.tradable)
-                .and_then(|k| h.find(k))
-            {
-                *self.owned.entry(i).or_default() += item.row.count;
+        if self.owned_dirty {
+            self.owned_dirty = false;
+            self.owned.clear();
+            for item in model.into_iter().flat_map(|m| &m.items) {
+                if let Some(i) = item
+                    .market
+                    .as_ref()
+                    .filter(|_| item.row.tradable)
+                    .and_then(|k| h.find(k))
+                {
+                    *self.owned.entry(i).or_default() += item.row.count;
+                }
             }
         }
         let mut mine: Vec<(usize, u64, Change)> = self
@@ -243,7 +253,7 @@ impl State {
             .filter(|(_, _, c)| c.sales >= 3 && c.now != c.before)
             .collect();
         let stack = |&(_, n, c): &(usize, u64, Change)| (c.now - c.before) * n as f32;
-        mine.sort_by(|a, b| stack(b).abs().total_cmp(&stack(a).abs()));
+        mine.sort_unstable_by(|a, b| stack(b).abs().total_cmp(&stack(a).abs()));
         let mine = mine
             .iter()
             .map(|m @ &(i, n, c)| Line {
@@ -259,6 +269,7 @@ impl State {
                     plat(c.before),
                     plat(c.now)
                 ),
+                spark_color: tone(c.ratio()),
             })
             .collect();
 
@@ -279,6 +290,7 @@ impl State {
                     } else {
                         format!("{} sold yesterday, {:.1} a day before that", s.sales, s.usual)
                     },
+                    spark_color: e.change().map_or(MUTED, |c| tone(c.ratio())),
                 }
             })
             .collect();
@@ -304,9 +316,7 @@ impl State {
         cat: Option<&Catalog>,
     ) {
         let Some(h) = history.filter(|h| !h.dates.is_empty()) else {
-            egui::CentralPanel::default()
-                .frame(widgets::central_frame())
-                .show(ui, |ui| {
+            widgets::workspace(ui, 1320.0, |ui| {
                     ui.add_space(60.0);
                     ui.vertical_centered(|ui| {
                         if loading {
@@ -330,7 +340,7 @@ impl State {
         egui::Panel::right("market-detail")
             .resizable(true)
             .default_size(400.0)
-            .size_range(360.0..=(ui.available_width() - 480.0).max(360.0))
+            .size_range(340.0..=(ui.available_width() - 490.0).clamp(340.0, 510.0))
             .frame(widgets::side_frame())
             .show(ui, |ui| match self.selected {
                 Some(i) => {
@@ -346,30 +356,28 @@ impl State {
                 }
             });
 
-        egui::CentralPanel::default()
-            .frame(widgets::central_frame())
-            .show(ui, |ui| {
-                self.filters(ui, h, cat, shared.model.as_ref());
-                ui.add_space(8.0);
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let per_row = if ui.available_width() >= 2.0 * CARD_MIN_W + 12.0 { 2 } else { 1 };
-                        for row in Card::ALL.chunks(per_row) {
-                            ui.columns(per_row, |cols| {
-                                for (col, &card) in cols.iter_mut().zip(row) {
-                                    self.card(col, h, card);
-                                }
-                            });
-                            ui.add_space(12.0);
-                        }
-                    });
-            });
+        widgets::workspace(ui, 1320.0, |ui| {
+            self.filters(ui, h, cat, shared.model.as_ref());
+            ui.add_space(8.0);
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let per_row = if ui.available_width() >= 2.0 * CARD_MIN_W + 12.0 { 2 } else { 1 };
+                    for row in Card::ALL.chunks(per_row) {
+                        ui.columns(per_row, |cols| {
+                            for (col, &card) in cols.iter_mut().zip(row) {
+                                self.card(col, h, card);
+                            }
+                        });
+                        ui.add_space(12.0);
+                    }
+                });
+        });
     }
 
     fn filters(&mut self, ui: &mut egui::Ui, h: &History, cat: Option<&Catalog>, model: Option<&Model>) {
         let before = (self.category, self.min_sales);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if widgets::search_box(ui, &mut self.search, "Search items", 300.0) {
                 self.dirty = true;
             }
@@ -475,7 +483,7 @@ impl State {
     fn details(&self, ui: &mut egui::Ui, h: &History, i: usize, shared: &mut Shared) {
         let e = &h.entries[i];
         widgets::eyebrow(ui, e.category.label());
-        widgets::heading(ui, &e.title());
+        widgets::heading(ui, &e.cached_title);
         let price = |p: Option<f32>| p.map(plat).unwrap_or_else(|| "–".into());
         widgets::metrics(
             ui,
@@ -542,22 +550,7 @@ impl State {
                 };
                 ui.label(RichText::new(text).color(color));
                 ui.add_space(6.0);
-                ui.columns(2, |cols| {
-                    order_list(
-                        &mut cols[0],
-                        "market-sell",
-                        "Sell orders",
-                        &orders.sell,
-                        "Nobody online is selling this.",
-                    );
-                    order_list(
-                        &mut cols[1],
-                        "market-buy",
-                        "Buy orders",
-                        &orders.buy,
-                        "Nobody online is buying this.",
-                    );
-                });
+                widgets::order_book(ui, orders);
             }
         }
         ui.add_space(8.0);
@@ -591,7 +584,10 @@ fn column_header(ui: &mut egui::Ui, card: Card) {
 fn line_row(ui: &mut egui::Ui, h: &History, card: Card, line: &Line, selected: bool) -> egui::Response {
     let e = &h.entries[line.entry];
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), LINE_H), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, selected, e.title()));
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, selected, &e.cached_title));
     let p = ui.painter();
     if selected {
         p.rect_filled(rect, 4, ui.visuals().selection.bg_fill);
@@ -614,12 +610,11 @@ fn line_row(ui: &mut egui::Ui, h: &History, card: Card, line: &Line, selected: b
             pos2(cols_left - 8.0 - SPARK_W, rect.top() + 6.0),
             vec2(SPARK_W, LINE_H - 12.0),
         );
-        let color = e.change().map_or(MUTED, |c| tone(c.ratio()));
-        sparkline(p, spark, &e.median, color);
+        sparkline(p, spark, e.medians(), line.spark_color);
         name_right = spark.left() - 8.0;
     }
     let mut job = egui::text::LayoutJob::single_section(
-        e.title(),
+        e.cached_title.clone(),
         egui::TextFormat::simple(FontId::proportional(14.5), TEXT),
     );
     job.wrap = egui::text::TextWrapping::truncate_at_width((name_right - rect.left() - 8.0).max(20.0));
@@ -630,7 +625,7 @@ fn line_row(ui: &mut egui::Ui, h: &History, card: Card, line: &Line, selected: b
         TEXT,
     );
     resp.on_hover_ui(|ui| {
-        ui.label(RichText::new(e.title()).strong());
+        ui.label(RichText::new(&e.cached_title).strong());
         ui.label(RichText::new(&line.hint).color(MUTED));
     })
     .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -638,34 +633,35 @@ fn line_row(ui: &mut egui::Ui, h: &History, card: Card, line: &Line, selected: b
 
 /// The daily medians as a thin line.
 fn sparkline(p: &egui::Painter, rect: Rect, values: &[Option<f32>], color: Color32) {
-    let known: Vec<(usize, f32)> = values
-        .iter()
-        .enumerate()
-        .filter_map(|(d, v)| v.map(|v| (d, v)))
-        .collect();
-    if known.is_empty() {
+    let mut lo = f32::INFINITY;
+    let mut hi = f32::NEG_INFINITY;
+    let mut count = 0usize;
+    for v in values.iter().flatten() {
+        lo = lo.min(*v);
+        hi = hi.max(*v);
+        count += 1;
+    }
+    if count == 0 {
         return;
     }
-    let lo = known.iter().map(|k| k.1).fold(f32::INFINITY, f32::min);
-    let hi = known.iter().map(|k| k.1).fold(f32::NEG_INFINITY, f32::max);
     let span = (hi - lo).max(1e-3);
     let step = rect.width() / (values.len().max(2) - 1) as f32;
-    let points: Vec<egui::Pos2> = known
-        .iter()
-        .map(|&(d, v)| {
+    let mut points = Vec::with_capacity(count);
+    for (d, v) in values.iter().enumerate() {
+        if let Some(v) = *v {
             let y = if hi > lo {
                 rect.bottom() - (v - lo) / span * rect.height()
             } else {
                 rect.center().y
             };
-            pos2(rect.left() + d as f32 * step, y)
-        })
-        .collect();
+            points.push(pos2(rect.left() + d as f32 * step, y));
+        }
+    }
     p.add(egui::Shape::line(points, Stroke::new(1.5, color)));
 }
 
 /// Daily median price as a line over daily sales as bars, with a hover readout.
-fn history_chart(ui: &mut egui::Ui, h: &History, e: &Entry) {
+pub(super) fn history_chart(ui: &mut egui::Ui, h: &History, e: &Entry) {
     let n = h.dates.len();
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 230.0), Sense::hover());
     let p = ui.painter_at(rect);
@@ -682,8 +678,17 @@ fn history_chart(ui: &mut egui::Ui, h: &History, e: &Entry) {
     let x = |d: usize| price_area.left() + (d as f32 + 0.5) * band;
     let label_font = FontId::monospace(10.5);
 
-    let known: Vec<f32> = e.median.iter().flatten().copied().collect();
-    if known.is_empty() {
+    let medians = e.medians();
+    let volumes = e.volumes();
+    let mut lo = f32::INFINITY;
+    let mut hi = f32::NEG_INFINITY;
+    let mut has_known = false;
+    for &v in medians.iter().flatten() {
+        lo = lo.min(v);
+        hi = hi.max(v);
+        has_known = true;
+    }
+    if !has_known {
         p.text(
             price_area.center(),
             Align2::CENTER_CENTER,
@@ -692,8 +697,6 @@ fn history_chart(ui: &mut egui::Ui, h: &History, e: &Entry) {
             MUTED,
         );
     } else {
-        let lo = known.iter().copied().fold(f32::INFINITY, f32::min);
-        let hi = known.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         let pad = ((hi - lo) * 0.12).max(1.0);
         let (lo, hi) = ((lo - pad).max(0.0), hi + pad);
         let y = |v: f32| price_area.bottom() - (v - lo) / (hi - lo) * price_area.height();
@@ -714,7 +717,7 @@ fn history_chart(ui: &mut egui::Ui, h: &History, e: &Entry) {
         let mut mesh = egui::Mesh::default();
         let fill = TINT.gamma_multiply(0.14);
         for d in 1..n {
-            let (Some(a), Some(b)) = (e.median[d - 1], e.median[d]) else {
+            let (Some(a), Some(b)) = (medians[d - 1], medians[d]) else {
                 continue;
             };
             let (pa, pb) = (pos2(x(d - 1), y(a)), pos2(x(d), y(b)));
@@ -728,8 +731,8 @@ fn history_chart(ui: &mut egui::Ui, h: &History, e: &Entry) {
         }
         p.add(mesh);
         for d in 0..n {
-            let alone = |k: Option<usize>| k.and_then(|k| e.median.get(k).copied().flatten()).is_none();
-            if let Some(v) = e.median[d]
+            let alone = |k: Option<usize>| k.and_then(|k| medians.get(k).copied().flatten()).is_none();
+            if let Some(v) = medians[d]
                 && alone(d.checked_sub(1))
                 && alone(Some(d + 1))
             {
@@ -737,14 +740,14 @@ fn history_chart(ui: &mut egui::Ui, h: &History, e: &Entry) {
             }
         }
         if let Some(d) = hovered_day(&resp, price_area, n)
-            && let Some(v) = e.median[d]
+            && let Some(v) = medians[d]
         {
             p.circle_filled(pos2(x(d), y(v)), 5.0, widgets::BG);
             p.circle_filled(pos2(x(d), y(v)), 3.5, TINT);
         }
     }
 
-    let peak = e.volume.iter().copied().max().unwrap_or(0).max(1);
+    let peak = volumes.iter().copied().max().unwrap_or(0).max(1);
     let hovered = hovered_day(&resp, price_area, n);
     p.text(
         pos2(sales_area.left() - 6.0, sales_area.top()),
@@ -761,7 +764,7 @@ fn history_chart(ui: &mut egui::Ui, h: &History, e: &Entry) {
         MUTED,
     );
     let bar_w = (band * 0.6).clamp(2.0, 14.0);
-    for (d, &v) in e.volume.iter().enumerate() {
+    for (d, &v) in volumes.iter().enumerate() {
         if v == 0 {
             continue;
         }
@@ -806,15 +809,15 @@ fn history_chart(ui: &mut egui::Ui, h: &History, e: &Entry) {
                 });
             };
             let price = |v: Option<f32>| v.map(plat).unwrap_or_else(|| "–".into());
-            row(ui, "Sold for", price(e.median[d]));
-            row(ui, "Sales", fmt_num(e.volume[d] as u64));
+            row(ui, "Sold for", price(medians[d]));
+            row(ui, "Sales", fmt_num(volumes[d] as u64));
         });
     } else {
         resp.widget_info(|| {
             egui::WidgetInfo::labeled(
                 egui::Role::Image,
                 true,
-                format!("Price and sales of {} over {n} days", e.title()),
+                format!("Price and sales of {} over {n} days", e.cached_title),
             )
         });
     }
@@ -830,22 +833,27 @@ fn set_breakdown(ui: &mut egui::Ui, h: &History, set: &Entry, parts: &[(usize, u
     ui.add_space(14.0);
     widgets::heading(ui, "Parts");
     let mut total = 0.0;
-    egui::Grid::new("market-parts")
-        .num_columns(3)
-        .spacing([12.0, 4.0])
-        .striped(true)
-        .show(ui, |ui| {
+    let prefix = format!("{} ", set.name.trim_end_matches(" Set"));
+    TableBuilder::new(ui)
+        .id_salt("market-parts")
+        .vscroll(false)
+        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+        .column(Column::remainder().clip(true))
+        .column(Column::exact(38.0))
+        .column(Column::exact(65.0))
+        .body(|mut body| {
             for &(i, needed) in parts {
                 let part = &h.entries[i];
                 let price = part.price().unwrap_or(0.0) * needed as f32;
                 total += price;
-                let name = part.title().replace(&format!("{} ", set.name.trim_end_matches(" Set")), "");
-                ui.label(name);
-                ui.label(RichText::new(format!("×{needed}")).monospace().color(MUTED));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(plat(price)).monospace().color(ACCENT));
+                body.row(27.0, |mut row| {
+                    row.col(|ui| {
+                        let name = part.cached_title.strip_prefix(&prefix).unwrap_or(&part.cached_title);
+                        ui.add(egui::Label::new(name).truncate());
+                    });
+                    row.col(|ui| widgets::table_number(ui, format!("×{needed}"), MUTED));
+                    row.col(|ui| widgets::table_number(ui, plat(price), ACCENT));
                 });
-                ui.end_row();
             }
         });
     if let Some(set_price) = set.price() {

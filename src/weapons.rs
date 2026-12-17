@@ -1,8 +1,12 @@
 //! Weapon stats from ExportWeapons, with Incarnon and rank 40 flags.
 
-use std::collections::HashSet;
-
+use ahash::AHashSet;
+use serde::Deserialize;
+use serde::de::IgnoredAny;
+#[cfg(test)]
 use serde_json::Value;
+
+use crate::bincache;
 
 /// Damage types in the order of the `damagePerShot` array
 /// (wiki.warframe.com/w/Public_Export). Slots 15 to 18 are drain types that
@@ -133,8 +137,255 @@ impl Weapon {
     }
 }
 
+fn kind_to_u8(k: &'static str) -> u8 {
+    match k {
+        "Primary" => 0,
+        "Secondary" => 1,
+        "Melee" => 2,
+        "Arch-guns" => 3,
+        "Arch-melee" => 4,
+        "Companion weapons" => 5,
+        "Exalted" => 6,
+        "Amps" => 7,
+        "Drifter melee" => 8,
+        _ => 255,
+    }
+}
+
+fn kind_from_u8(b: u8) -> Option<&'static str> {
+    Some(match b {
+        0 => "Primary",
+        1 => "Secondary",
+        2 => "Melee",
+        3 => "Arch-guns",
+        4 => "Arch-melee",
+        5 => "Companion weapons",
+        6 => "Exalted",
+        7 => "Amps",
+        8 => "Drifter melee",
+        _ => return None,
+    })
+}
+
+/// Minimal typed representation of an `ExportWeapons` entry, skipping `behaviours`
+/// and other unused fields without allocating.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawWeapon {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub product_category: Option<String>,
+    #[serde(default)]
+    pub prime_selling_price: Option<u64>,
+    #[serde(default)]
+    pub behaviours: Option<IgnoredAny>,
+    #[serde(default)]
+    pub part_type: Option<IgnoredAny>,
+    #[serde(default)]
+    pub damage_per_shot: Option<Vec<f64>>,
+    #[serde(default)]
+    pub total_damage: Option<f64>,
+    #[serde(default)]
+    pub fire_rate: Option<f64>,
+    #[serde(default)]
+    pub critical_chance: Option<f64>,
+    #[serde(default)]
+    pub critical_multiplier: Option<f64>,
+    #[serde(default)]
+    pub proc_chance: Option<f64>,
+    #[serde(default)]
+    pub multishot: Option<f64>,
+    #[serde(default)]
+    pub magazine_size: Option<u64>,
+    #[serde(default)]
+    pub reload_time: Option<f64>,
+    #[serde(default)]
+    pub mastery_req: Option<u64>,
+    #[serde(default)]
+    pub max_level_cap: Option<u64>,
+    #[serde(default)]
+    pub heavy_attack_damage: Option<f64>,
+    #[serde(default)]
+    pub slam_attack: Option<f64>,
+    #[serde(default)]
+    pub slide_attack: Option<f64>,
+    #[serde(default)]
+    pub range: Option<f64>,
+    #[serde(default)]
+    pub accuracy: Option<f64>,
+    #[serde(default)]
+    pub trigger: Option<String>,
+    #[serde(default)]
+    pub noise: Option<String>,
+    #[serde(default)]
+    pub tradable: bool,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub parent_name: Option<String>,
+}
+
+/// Reads one typed `ExportWeapons` entry. Modular parts (Zaw strikes, Kitgun
+/// chambers) have no `behaviours` and are skipped.
+pub fn parse_raw(path: &str, v: &RawWeapon, name: String) -> Option<Weapon> {
+    if v.behaviours.is_none() || v.part_type.is_some() || name.is_empty() {
+        return None;
+    }
+    let kind = kind(v.product_category.as_deref()?)?;
+    let breakdown: Vec<(usize, f64)> = v
+        .damage_per_shot
+        .as_deref()
+        .map(|a| {
+            a.iter()
+                .enumerate()
+                .take(DAMAGE_TYPES.len())
+                .filter_map(|(i, &x)| (x > 0.0).then_some((i, x)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let damage = v
+        .total_damage
+        .unwrap_or_else(|| breakdown.iter().map(|(_, x)| x).sum());
+    let parent = v.parent_name.as_deref().unwrap_or("");
+    Some(Weapon {
+        path: path.to_owned(),
+        kind,
+        damage,
+        breakdown,
+        fire_rate: v.fire_rate,
+        crit_chance: v.critical_chance,
+        crit_mult: v.critical_multiplier,
+        status: v.proc_chance,
+        multishot: v.multishot,
+        magazine: v.magazine_size,
+        reload: v.reload_time,
+        mastery: v.mastery_req,
+        max_rank: v.max_level_cap.unwrap_or(30),
+        incarnon: NATIVE_INCARNON
+            .contains(&name.as_str())
+            .then_some(Incarnon::Native),
+        heavy_attack: v.heavy_attack_damage,
+        slam: v.slam_attack,
+        slide: v.slide_attack,
+        range: v.range,
+        accuracy: v.accuracy,
+        trigger: v.trigger.clone(),
+        noise: v.noise.clone(),
+        tradable: v.tradable,
+        icon: v.icon.clone(),
+        akimbo: path.contains("/Akimbo/") || parent.contains("/Akimbo/"),
+        name,
+    })
+}
+
+impl Weapon {
+    pub(crate) fn write_bin(&self, w: &mut bincache::Writer) {
+        w.str(&self.path);
+        w.str(&self.name);
+        w.u8(kind_to_u8(self.kind));
+        w.f64(self.damage);
+        w.len(self.breakdown.len());
+        for &(i, x) in &self.breakdown {
+            w.u8(i as u8);
+            w.f64(x);
+        }
+        w.opt_f64(self.fire_rate);
+        w.opt_f64(self.crit_chance);
+        w.opt_f64(self.crit_mult);
+        w.opt_f64(self.status);
+        w.opt_f64(self.multishot);
+        w.opt_u64(self.magazine);
+        w.opt_f64(self.reload);
+        w.opt_u64(self.mastery);
+        w.u64(self.max_rank);
+        w.u8(match self.incarnon {
+            None => 0,
+            Some(Incarnon::Native) => 1,
+            Some(Incarnon::Genesis) => 2,
+        });
+        w.opt_f64(self.heavy_attack);
+        w.opt_f64(self.slam);
+        w.opt_f64(self.slide);
+        w.opt_f64(self.range);
+        w.opt_f64(self.accuracy);
+        w.opt_str(self.trigger.as_deref());
+        w.opt_str(self.noise.as_deref());
+        w.bool(self.tradable);
+        w.opt_str(self.icon.as_deref());
+        w.bool(self.akimbo);
+    }
+
+    pub(crate) fn read_bin(r: &mut bincache::Reader<'_>) -> Option<Self> {
+        let path = r.string()?;
+        let name = r.string()?;
+        let kind = kind_from_u8(r.u8()?)?;
+        let damage = r.f64()?;
+        let blen = r.len()?;
+        let mut breakdown = Vec::with_capacity(blen);
+        for _ in 0..blen {
+            let i = r.u8()? as usize;
+            let x = r.f64()?;
+            breakdown.push((i, x));
+        }
+        let fire_rate = r.opt_f64()?;
+        let crit_chance = r.opt_f64()?;
+        let crit_mult = r.opt_f64()?;
+        let status = r.opt_f64()?;
+        let multishot = r.opt_f64()?;
+        let magazine = r.opt_u64()?;
+        let reload = r.opt_f64()?;
+        let mastery = r.opt_u64()?;
+        let max_rank = r.u64()?;
+        let incarnon = match r.u8()? {
+            0 => None,
+            1 => Some(Incarnon::Native),
+            2 => Some(Incarnon::Genesis),
+            _ => return None,
+        };
+        let heavy_attack = r.opt_f64()?;
+        let slam = r.opt_f64()?;
+        let slide = r.opt_f64()?;
+        let range = r.opt_f64()?;
+        let accuracy = r.opt_f64()?;
+        let trigger = r.opt_string()?;
+        let noise = r.opt_string()?;
+        let tradable = r.bool()?;
+        let icon = r.opt_string()?;
+        let akimbo = r.bool()?;
+        Some(Self {
+            path,
+            name,
+            kind,
+            damage,
+            breakdown,
+            fire_rate,
+            crit_chance,
+            crit_mult,
+            status,
+            multishot,
+            magazine,
+            reload,
+            mastery,
+            max_rank,
+            incarnon,
+            heavy_attack,
+            slam,
+            slide,
+            range,
+            accuracy,
+            trigger,
+            noise,
+            tradable,
+            icon,
+            akimbo,
+        })
+    }
+}
+
 /// Reads one ExportWeapons entry. Modular parts (Zaw strikes, Kitgun chambers)
 /// have no `behaviours` and are skipped.
+#[cfg(test)]
 pub fn parse(path: &str, v: &Value, name: String) -> Option<Weapon> {
     if v.get("behaviours").is_none() || v.get("partType").is_some() || name.is_empty() {
         return None;
@@ -200,7 +451,7 @@ fn base_name(name: &str) -> &str {
 /// names, such as "Braton Incarnon Genesis". Every variant of the base weapon
 /// takes it, except akimbo pistols, which count as a separate weapon.
 pub fn mark_genesis(weapons: &mut [Weapon], genesis: &[String]) {
-    let bases: HashSet<&str> = genesis
+    let bases: AHashSet<&str> = genesis
         .iter()
         .filter_map(|g| g.strip_suffix(" Incarnon Genesis"))
         .collect();

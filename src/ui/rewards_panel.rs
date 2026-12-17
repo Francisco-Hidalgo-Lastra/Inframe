@@ -1,7 +1,6 @@
 //! Banner with the prices of the choices on the relic reward screen.
 
-use std::collections::HashMap;
-
+use ahash::AHashMap;
 use eframe::egui::{self, RichText, Stroke};
 
 use super::widgets::{self, ACCENT, BAD, GOOD, MUTED, PANEL, RAISED};
@@ -13,11 +12,15 @@ use crate::rewards::split_count;
 pub enum Screen {
     /// The reward screen is open; the choices are not read yet.
     Reading,
-    Choices(Vec<String>),
+    Choices {
+        raw: Vec<String>,
+        resolved: Vec<Choice>,
+        best: Option<usize>,
+    },
     NotFound,
 }
 
-struct Choice {
+pub struct Choice {
     name: String,
     count: u64,
     plat: Option<f64>,
@@ -27,9 +30,51 @@ struct Choice {
     needed_by: Vec<String>,
 }
 
+impl Screen {
+    /// Pre-resolves the choices once so `show()` performs zero inventory or set
+    /// scans per frame.
+    pub fn from_choices(
+        raw: Vec<String>,
+        paths: &AHashMap<String, String>,
+        cat: &Catalog,
+        prices: Option<&PriceBook>,
+        model: Option<&Model>,
+    ) -> Self {
+        let resolved: Vec<Choice> = raw
+            .iter()
+            .map(|t| choice(t, paths, cat, prices, model))
+            .collect();
+        let best = resolved
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| Some((i, c.plat? * c.count as f64)))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i);
+        Self::Choices {
+            raw,
+            resolved,
+            best,
+        }
+    }
+
+    /// Re-resolves cached choices when model or prices update while the banner is open.
+    pub fn refresh(
+        &mut self,
+        paths: &AHashMap<String, String>,
+        cat: &Catalog,
+        prices: Option<&PriceBook>,
+        model: Option<&Model>,
+    ) {
+        if let Self::Choices { raw, .. } = self {
+            let texts = std::mem::take(raw);
+            *self = Self::from_choices(texts, paths, cat, prices, model);
+        }
+    }
+}
+
 fn choice(
     text: &str,
-    paths: &HashMap<String, String>,
+    paths: &AHashMap<String, String>,
     cat: &Catalog,
     prices: Option<&PriceBook>,
     model: Option<&Model>,
@@ -43,12 +88,7 @@ fn choice(
     let mut owned = 0;
     let mut needed_by = Vec::new();
     if let (Some(p), Some(m)) = (path, model) {
-        owned = m
-            .items
-            .iter()
-            .filter(|i| &i.row.path == p)
-            .map(|i| i.row.count)
-            .sum();
+        owned = m.owned_by_path.get(p).copied().unwrap_or(0);
         for set in &m.sets {
             if set.parts.iter().any(|part| &part.path == p && part.missing() > 0) {
                 needed_by.push(set.name.clone());
@@ -66,14 +106,7 @@ fn choice(
 }
 
 /// Returns true when the person dismissed the banner.
-pub fn show(
-    ui: &mut egui::Ui,
-    screen: &Screen,
-    paths: &HashMap<String, String>,
-    cat: &Catalog,
-    prices: Option<&PriceBook>,
-    model: Option<&Model>,
-) -> bool {
+pub fn show(ui: &mut egui::Ui, screen: &Screen) -> bool {
     let mut dismissed = false;
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -85,7 +118,7 @@ pub fn show(
         });
     });
 
-    let texts = match screen {
+    let (choices, best) = match screen {
         Screen::Reading => {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -99,19 +132,8 @@ pub fn show(
             ui.add_space(6.0);
             return dismissed;
         }
-        Screen::Choices(t) => t,
+        Screen::Choices { resolved, best, .. } => (resolved.as_slice(), *best),
     };
-
-    let choices: Vec<Choice> = texts
-        .iter()
-        .map(|t| choice(t, paths, cat, prices, model))
-        .collect();
-    let best = choices
-        .iter()
-        .enumerate()
-        .filter_map(|(i, c)| Some((i, c.plat? * c.count as f64)))
-        .max_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(i, _)| i);
 
     let columns = choices.len().clamp(1, 4);
     let card_width = ((ui.available_width() + ui.spacing().item_spacing.x) / columns as f32
